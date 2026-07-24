@@ -37,6 +37,14 @@ class ParquetDataLoader:
             raise ValueError(f"Unsupported timescale: {timescale}")
         return int(window) * ParquetDataLoader._TIMESCALE_TO_US[timescale_key]
 
+    @staticmethod
+    def _scan(path: str) -> pl.LazyFrame:
+        if path.endswith(".csv"):
+            return pl.scan_csv(path)
+        if path.endswith(".parquet"):
+            return pl.scan_parquet(path)
+        raise ValueError(f"Unsupported market data format: {path}")
+
     def _load_part(self, path: str, ts_from: int, ts_to: int) -> pl.DataFrame:
         return (
             self._lf_by_path[path]
@@ -73,7 +81,7 @@ class ParquetDataLoader:
             for name, lookahead in (lookahead_by_name or {}).items()
         }
 
-        self._lf_by_path = {d.path: pl.scan_parquet(d.path) for d in datafiles}
+        self._lf_by_path = {d.path: self._scan(d.path) for d in datafiles}
         self._first_ts_by_name = {d.name: self._first_ts(self._lf_by_path[d.path]) for d in datafiles}
         self._last_ts_by_name = {d.name: self._last_ts(self._lf_by_path[d.path]) for d in datafiles}
 

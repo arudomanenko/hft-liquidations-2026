@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import polars as pl
 
 from inference import evaluate
 from liquidation_task_tools.training import FeatureSpec, RegressionPipeline, build_model
+from liquidation_task_tools.training.artifacts import ARTIFACTS_ROOT, make_run_dir
 from liquidation_task_tools.training.feature_importance import save_feature_importance
 from liquidation_task_tools.training.experiment import (
     HORIZONS_SEC,
@@ -27,9 +29,9 @@ TRAIN_DAYS = 62
 VAL_DAYS = 28
 TRAIN_CHUNK_HOURS = 1
 VAL_CHUNK_HOURS = 1
-MAX_FILTER_FRACTION = 0.30
-MODEL_DIR = Path("artifacts/regression")
+MAX_FILTER_FRACTION = 0.50
 EXPERIMENT = "core"
+MODEL_TYPE = "catboost_chunk"
 
 ITERATIONS = 300
 DEPTH = 5
@@ -95,6 +97,7 @@ def _save_pipeline_artifacts(
     metadata = {
         "experiment": experiment_name,
         "horizon_sec": horizon_sec,
+        "model_type": MODEL_TYPE,
         "model_path": str(model_path),
         "val_results_path": str(val_results_path),
         "feature_importance_path": str(feature_importance_path),
@@ -126,7 +129,9 @@ def main() -> None:
     val_chunk_sec = VAL_CHUNK_HOURS * 60 * 60
 
     datafiles = make_datafiles(resolve_data_root())
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    run_dir = make_run_dir(ARTIFACTS_ROOT, experiment_name=EXPERIMENT)
+
+    print(f"Run directory: {run_dir}")
 
     all_results: list[pl.DataFrame] = []
 
@@ -140,7 +145,7 @@ def main() -> None:
         print("Validation window:", format_utc(val_loader.data_start_ts), "->", format_utc(val_loader.data_end_ts))
 
         pipeline = RegressionPipeline(
-            model=build_model("catboost_chunk", "regression", MODEL_PARAMS),
+            model=build_model(MODEL_TYPE, "regression", MODEL_PARAMS),
             feature_specs=feature_specs,
             data_loader=train_loader,
             target_builder=build_regression_target_builder(horizon_sec),
@@ -166,14 +171,14 @@ def main() -> None:
         )
         all_results.append(val_result)
 
-        model_path = MODEL_DIR / f"{EXPERIMENT}_{horizon_sec}s.cbm"
+        model_path = run_dir / f"{EXPERIMENT}_{horizon_sec}s.cbm"
         pipeline.model._model.save_model(str(model_path))
 
         feature_importance_path, feature_importance_plot_path = save_feature_importance(
-            pipeline, feature_specs, MODEL_DIR, EXPERIMENT, horizon_sec
+            pipeline, feature_specs, run_dir, EXPERIMENT, horizon_sec
         )
         val_results_path, metadata_path = _save_pipeline_artifacts(
-            MODEL_DIR, EXPERIMENT, horizon_sec, feature_specs, val_result,
+            run_dir, EXPERIMENT, horizon_sec, feature_specs, val_result,
             model_path, feature_importance_path, feature_importance_plot_path,
             train_loader.data_start_ts, train_loader.data_end_ts,
             val_loader.data_start_ts, val_loader.data_end_ts,
@@ -191,9 +196,24 @@ def main() -> None:
             .filter(pl.col("kept_turnover_per_day") >= MIN_TURNOVER_PER_DAY)
             .sort(["horizon_sec", "score_bps"], descending=[False, True])
         )
-        summary_path = MODEL_DIR / "summary.csv"
+        summary_path = run_dir / "summary.csv"
         summary.write_csv(summary_path)
         print(f"\nSaved summary to: {summary_path} ({summary.height} rows)")
+
+    run_metadata = {
+        "experiment": EXPERIMENT,
+        "model_type": MODEL_TYPE,
+        "created_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "run_dir": str(run_dir),
+        "train_until": TRAIN_UNTIL,
+        "train_days": TRAIN_DAYS,
+        "val_days": VAL_DAYS,
+        "horizons_sec": list(HORIZONS_SEC),
+        "model_params": MODEL_PARAMS,
+    }
+    run_metadata_path = run_dir / "run.json"
+    run_metadata_path.write_text(json.dumps(run_metadata, indent=2) + "\n")
+    print(f"Saved run metadata to: {run_metadata_path}")
 
 
 if __name__ == "__main__":

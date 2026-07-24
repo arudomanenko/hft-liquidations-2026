@@ -58,7 +58,7 @@ class BboFeature(Feature):
         bbo_ts = data["bbo_ts"]
         most_recent = data["most_recent"]
         least_recent = data.get("least_recent", most_recent)
-        mask = data.get("mask", most_recent > least_recent)
+        mask = data.get("mask", (most_recent > least_recent) & (most_recent > 0))
 
         max_used_ts = trades_ts.copy()
         max_used_ts[mask] = bbo_ts[most_recent[mask] - 1]

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,25 +11,17 @@ import polars as pl
 
 from liquidation_task_tools.constants import BYBIT_LIQUIDATION_DELAY_US, SECOND
 from liquidation_task_tools.features import (
-    BboDepthImbalanceValue,
-    BboMicroPricePremiumBps,
-    BboMidDeltaBps,
-    BboMidSmoothDeltaBps,
-    BboOrderFlowImbalance,
-    BboOrderFlowImbalanceNorm,
-    BboSpreadBps,
-    BboTopDepthLog,
-    BboVolumeImbalance,
-    LiqudationClusterStrength,
+    BboRealizedVolBps,
+    BboVolRegimeRatio,
+    LiqudationClusterCount,
     LiqudationClusterTotalNotional,
-    TradeBboEdgeBps,
-    TradeFlowCountLog,
-    TradeFlowImbalance,
-    TradeFlowNotionalLog,
-    TradeFlowToxicity,
+    LiquidationRecencyDecay,
     TradeSide,
+    TradeSideBboOrderFlowImbalance,
+    TradeSideFlowImbalance,
+    TradeSideLiquidationImbalance,
     TradeSideLiquidationStrength,
-    TradeSignedNotionalLog,
+    TradeSideLiquidationToTradeFlowRatio,
 )
 from liquidation_task_tools.labeling import calculate_model_pnl
 from liquidation_task_tools.loaders import ParquetDataLoader
@@ -39,7 +31,11 @@ from .model_pipeline import FeatureSpec
 BINANCE_BTC_BBO = "binance_booktickers_btc"
 BINANCE_BTC_LIQ = "binance_liquidations_btc"
 BINANCE_BTC_TRADES = "binance_trades_btc"
+BINANCE_ETH_BBO = "binance_booktickers_eth"
+BINANCE_ETH_LIQ = "binance_liquidations_eth"
+BINANCE_ETH_TRADES = "binance_trades_eth"
 BYBIT_BTC_LIQ = "bybit_liquidations_btc"
+BYBIT_ETH_LIQ = "bybit_liquidations_eth"
 
 PARQUET_NAMES = [
     BINANCE_BTC_BBO,
@@ -133,19 +129,26 @@ def selected_experiments(selection: str) -> list[Experiment]:
     return [experiment for experiment in experiments if experiment.name == selection]
 
 
-def build_sample_weights(chunk: dict[str, pl.DataFrame]) -> np.ndarray:
-    trades = chunk[BINANCE_BTC_TRADES]
+def build_sample_weights(
+    chunk: dict[str, pl.DataFrame],
+    trades_key: str = BINANCE_BTC_TRADES,
+) -> np.ndarray:
+    trades = chunk[trades_key]
     notionals = (trades["price"] * trades["amount"]).to_numpy().astype(np.float32)
     return np.minimum(notionals, 100_000.0)
 
 
-def build_regression_target_builder(horizon_sec: int) -> Callable[[dict[str, pl.DataFrame]], np.ndarray]:
+def build_regression_target_builder(
+    horizon_sec: int,
+    trades_key: str = BINANCE_BTC_TRADES,
+    bbo_key: str = BINANCE_BTC_BBO,
+) -> Callable[[dict[str, pl.DataFrame]], np.ndarray]:
     tau_idx = horizon_index(horizon_sec)
 
     def build_target(chunk: dict[str, pl.DataFrame]) -> np.ndarray:
         stats = calculate_model_pnl(
-            chunk[BINANCE_BTC_TRADES],
-            chunk[BINANCE_BTC_BBO],
+            chunk[trades_key],
+            chunk[bbo_key],
             horizons_sec=HORIZONS_SEC,
         )
         target = -np.asarray(stats["trade_pnl"][:, tau_idx], dtype=np.float32)
@@ -156,15 +159,37 @@ def build_regression_target_builder(horizon_sec: int) -> Callable[[dict[str, pl.
 
 
 def make_datafiles(data_root: Path) -> list[ParquetDataLoader.Datafile]:
-    parquet_paths = [
-        str(data_root / "binance_booktickers" / "perp_btcusdt.parquet"),
-        str(data_root / "binance_liquidations" / "perp_btcusdt.parquet"),
-        str(data_root / "binance_trades" / "perp_btcusdt.parquet"),
-        str(data_root / "bybit_liquidations" / "btcusdt.parquet"),
-    ]
+    return make_datafiles_for_instrument(data_root, "btcusdt")
+
+
+def make_datafiles_for_instrument(data_root: Path, instrument_name: str) -> list[ParquetDataLoader.Datafile]:
+    layouts = {
+        "btcusdt": (
+            [BINANCE_BTC_BBO, BINANCE_BTC_LIQ, BINANCE_BTC_TRADES, BYBIT_BTC_LIQ],
+            [
+                "binance_booktickers/perp_btcusdt.parquet",
+                "binance_liquidations/perp_btcusdt.parquet",
+                "binance_trades/perp_btcusdt.parquet",
+                "bybit_liquidations/btcusdt.parquet",
+            ],
+        ),
+        "ethusdt": (
+            [BINANCE_ETH_BBO, BINANCE_ETH_LIQ, BINANCE_ETH_TRADES, BYBIT_ETH_LIQ],
+            [
+                "binance_booktickers/perp_ethusdt.parquet",
+                "binance_liquidations/perp_ethusdt.parquet",
+                "binance_trades/perp_ethusdt.parquet",
+                "bybit_liquidations/ethusdt.parquet",
+            ],
+        ),
+    }
+    try:
+        names, rel_paths = layouts[instrument_name]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported instrument: {instrument_name}") from exc
     return [
-        ParquetDataLoader.Datafile(name, path)
-        for name, path in zip(PARQUET_NAMES, parquet_paths, strict=True)
+        ParquetDataLoader.Datafile(name, str(data_root / rel_path))
+        for name, rel_path in zip(names, rel_paths, strict=True)
     ]
 
 
@@ -173,6 +198,10 @@ def make_loader(
     chunk_sec: int,
     since_ts_sec: int,
     until_ts_sec: int,
+    *,
+    bbo_key: str = BINANCE_BTC_BBO,
+    binance_liq_key: str = BINANCE_BTC_LIQ,
+    bybit_liq_key: str = BYBIT_BTC_LIQ,
 ) -> ParquetDataLoader:
     return ParquetDataLoader(
         datafiles,
@@ -181,11 +210,11 @@ def make_loader(
         since=since_ts_sec,
         until=until_ts_sec,
         lookback_by_name={
-            BINANCE_BTC_BBO: MAX_FEATURE_LOOKBACK_SEC,
-            BINANCE_BTC_LIQ: MAX_FEATURE_LOOKBACK_SEC,
-            BYBIT_BTC_LIQ: MAX_FEATURE_LOOKBACK_SEC,
+            bbo_key: MAX_FEATURE_LOOKBACK_SEC,
+            binance_liq_key: MAX_FEATURE_LOOKBACK_SEC,
+            bybit_liq_key: MAX_FEATURE_LOOKBACK_SEC,
         },
-        lookahead_by_name={BINANCE_BTC_BBO: TARGET_MAX_HORIZON_SEC},
+        lookahead_by_name={bbo_key: TARGET_MAX_HORIZON_SEC},
     )
 
 
@@ -196,112 +225,174 @@ def _fs(feature, source_map: dict[str, str], window_us: int | None = None, **par
     return FeatureSpec(feature=feature, source_map=source_map, params=feature_params)
 
 
-def _binance_liq_fs(feature, window_us: int) -> FeatureSpec:
-    return _fs(
-        feature,
-        {"liquidations": BINANCE_BTC_LIQ, "trades": BINANCE_BTC_TRADES},
-        window_us=window_us,
-    )
-
-
-def _bybit_liq_fs(feature, window_us: int) -> FeatureSpec:
-    return _fs(
-        feature,
-        {"liquidations": BYBIT_BTC_LIQ, "trades": BINANCE_BTC_TRADES},
-        window_us=window_us,
-        timestamp_shift_us=BYBIT_LIQUIDATION_DELAY_US,
-    )
-
-
-def _bbo_fs(feature, window_us: int) -> FeatureSpec:
-    return _fs(
-        feature,
-        {"bbo": BINANCE_BTC_BBO, "trades": BINANCE_BTC_TRADES},
-        window_us=window_us,
-    )
-
-
-def _trade_fs(feature, window_us: int | None = None) -> FeatureSpec:
-    return _fs(feature, {"trades": BINANCE_BTC_TRADES}, window_us=window_us)
-
-
 def _w(sec: int) -> int:
     return sec * SECOND
 
 
-HORIZON_WINDOWS: dict[int, dict[str, object]] = {
+# Curated 12-feature set: existing liquidation.py features remain the core, with
+# fast flow / OFI features added for the short-horizon adverse-selection signal.
+CORE_FEATURE_WINDOWS: dict[int, dict[str, int]] = {
     30: {
-        "short": 15,
-        "long": 30,
-        "delta": (5, 15),
-        "ofi": ((5, 5), (15, 15), 30),
-        "flow": (5, 15),
-        "amount": (15, 30),
+        "binance_fast": 5,
+        "binance_horizon": 30,
+        "bybit_fast": 10,
+        "bybit_horizon": 30,
+        "trade_flow": 5,
+        "ofi": 5,
+        "vol_regime": 5,
     },
     120: {
-        "short": 30,
-        "long": 120,
-        "delta": (15, 60),
-        "ofi": ((15, 15), (60, 60), 120),
-        "flow": (15, 60),
-        "amount": (60, 120),
+        "binance_fast": 15,
+        "binance_horizon": 120,
+        "bybit_fast": 30,
+        "bybit_horizon": 120,
+        "trade_flow": 15,
+        "ofi": 15,
+        "vol_regime": 15,
     },
     300: {
-        "short": 30,
-        "long": 300,
-        "delta": (30, 120),
-        "ofi": ((30, 30), (120, 120), 300),
-        "flow": (30, 120),
-        "amount": (120, 300),
+        "binance_fast": 30,
+        "binance_horizon": 300,
+        "bybit_fast": 60,
+        "bybit_horizon": 300,
+        "trade_flow": 30,
+        "ofi": 30,
+        "vol_regime": 30,
     },
 }
 
 
-def build_feature_specs(horizon_sec: int) -> list[FeatureSpec]:
-    cfg = HORIZON_WINDOWS[horizon_sec]
-    ws, wl = _w(cfg["short"]), _w(cfg["long"])
-    wd0, wd1 = (_w(d) for d in cfg["delta"])
-    (of0, of0n), (of1, of1n), of2 = cfg["ofi"]
-    wf0, wf1 = (_w(f) for f in cfg["flow"])
-    wa0, wa1 = (_w(a) for a in cfg["amount"])
-    wof0, wof0n, wof1, wof1n, wof2 = _w(of0), _w(of0n), _w(of1), _w(of1n), _w(of2)
+def build_feature_specs(
+    horizon_sec: int,
+    *,
+    trades_key: str = BINANCE_BTC_TRADES,
+    bbo_key: str = BINANCE_BTC_BBO,
+    binance_liq_key: str = BINANCE_BTC_LIQ,
+    bybit_liq_key: str = BYBIT_BTC_LIQ,
+) -> list[FeatureSpec]:
+    def binance_liq_fs(feature, window_us: int) -> FeatureSpec:
+        return _fs(
+            feature,
+            {"liquidations": binance_liq_key, "trades": trades_key},
+            window_us=window_us,
+        )
+
+    def bybit_liq_fs(feature, window_us: int) -> FeatureSpec:
+        return _fs(
+            feature,
+            {"liquidations": bybit_liq_key, "trades": trades_key},
+            window_us=window_us,
+            timestamp_shift_us=BYBIT_LIQUIDATION_DELAY_US,
+        )
+
+    def bbo_fs(feature, window_us: int) -> FeatureSpec:
+        return _fs(
+            feature,
+            {"bbo": bbo_key, "trades": trades_key},
+            window_us=window_us,
+        )
+
+    def trade_fs(feature, window_us: int | None = None) -> FeatureSpec:
+        return _fs(feature, {"trades": trades_key}, window_us=window_us)
+
+    w = CORE_FEATURE_WINDOWS[horizon_sec]
     h = horizon_sec
 
     return [
-        _trade_fs(TradeSide()),
-        _trade_fs(TradeSignedNotionalLog()),
-        _bbo_fs(BboSpreadBps(), _w(30)),
-        _bbo_fs(BboTopDepthLog(), _w(30)),
-        _bbo_fs(BboVolumeImbalance(name=f"bbo_vol_imb_{cfg['short']}s"), ws),
-        _bbo_fs(BboVolumeImbalance(name=f"bbo_vol_imb_{h}s"), wl),
-        _bbo_fs(BboDepthImbalanceValue(name=f"bbo_depth_imb_value_{cfg['short']}s"), ws),
-        _bbo_fs(BboDepthImbalanceValue(name=f"bbo_depth_imb_value_{h}s"), wl),
-        _bbo_fs(BboMicroPricePremiumBps(name=f"bbo_microprice_premium_{cfg['short']}s"), ws),
-        _bbo_fs(BboMicroPricePremiumBps(name=f"bbo_microprice_premium_{h}s"), wl),
-        _bbo_fs(TradeBboEdgeBps(name=f"trade_bbo_edge_{cfg['short']}s"), ws),
-        _bbo_fs(TradeBboEdgeBps(name=f"trade_bbo_edge_{h}s"), wl),
-        _bbo_fs(BboMidSmoothDeltaBps(name=f"bbo_mid_smooth_delta_{cfg['short']}s"), ws),
-        _bbo_fs(BboMidSmoothDeltaBps(name=f"bbo_mid_smooth_delta_{h}s"), wl),
-        _bbo_fs(BboMidDeltaBps(name=f"bbo_mid_delta_bps_{cfg['delta'][0]}s"), wd0),
-        _bbo_fs(BboMidDeltaBps(name=f"bbo_mid_delta_bps_{cfg['delta'][1]}s"), wd1),
-        _bbo_fs(BboOrderFlowImbalance(name=f"bbo_ofi_{of0}s"), wof0),
-        _bbo_fs(BboOrderFlowImbalanceNorm(name=f"bbo_ofi_norm_{of0n}s"), wof0n),
-        _bbo_fs(BboOrderFlowImbalance(name=f"bbo_ofi_{of1}s"), wof1),
-        _bbo_fs(BboOrderFlowImbalanceNorm(name=f"bbo_ofi_norm_{of1n}s"), wof1n),
-        _bbo_fs(BboOrderFlowImbalance(name=f"bbo_ofi_{of2}s"), wof2),
-        _trade_fs(TradeFlowImbalance(name=f"trade_flow_imbalance_{cfg['flow'][0]}s"), wf0),
-        _trade_fs(TradeFlowImbalance(name=f"trade_flow_imbalance_{cfg['flow'][1]}s"), wf1),
-        _trade_fs(TradeFlowToxicity(name=f"trade_flow_toxicity_{cfg['flow'][0]}s"), wf0),
-        _trade_fs(TradeFlowToxicity(name=f"trade_flow_toxicity_{cfg['flow'][1]}s"), wf1),
-        _trade_fs(TradeFlowNotionalLog(name=f"trade_flow_notional_log_{cfg['amount'][0]}s"), wa0),
-        _trade_fs(TradeFlowNotionalLog(name=f"trade_flow_notional_log_{cfg['amount'][1]}s"), wa1),
-        _trade_fs(TradeFlowCountLog(name=f"trade_flow_count_log_{cfg['amount'][0]}s"), wa0),
-        _trade_fs(TradeFlowCountLog(name=f"trade_flow_count_log_{cfg['amount'][1]}s"), wa1),
-        _binance_liq_fs(LiqudationClusterStrength(name=f"binance_liq_strength_{cfg['short']}s"), ws),
-        _binance_liq_fs(LiqudationClusterStrength(name=f"binance_liq_strength_{h}s"), wl),
-        _binance_liq_fs(LiqudationClusterTotalNotional(name=f"binance_liq_total_notional_{h}s"), wl),
-        _binance_liq_fs(TradeSideLiquidationStrength(name=f"trade_side_binance_liq_strength_{h}s"), wl),
-        _bybit_liq_fs(LiqudationClusterStrength(name=f"bybit_liq_strength_{cfg['short']}s"), ws),
-        _bybit_liq_fs(LiqudationClusterStrength(name=f"bybit_liq_strength_{h}s"), wl),
-        _bybit_liq_fs(LiqudationClusterTotalNotional(name=f"bybit_liq_total_notional_{h}s"), wl),
+        trade_fs(TradeSide()),
+        binance_liq_fs(
+            TradeSideLiquidationStrength(name=f"binance_trade_side_liquidation_strength_{h}s"),
+            _w(w["binance_horizon"]),
+        ),
+        binance_liq_fs(
+            TradeSideLiquidationImbalance(name=f"binance_trade_side_liquidation_imbalance_{h}s"),
+            _w(w["binance_horizon"]),
+        ),
+        binance_liq_fs(
+            TradeSideLiquidationStrength(
+                name=f"binance_trade_side_liquidation_strength_{w['binance_fast']}s"
+            ),
+            _w(w["binance_fast"]),
+        ),
+        binance_liq_fs(
+            LiqudationClusterTotalNotional(name=f"binance_liquidation_total_notional_log_{h}s"),
+            _w(w["binance_horizon"]),
+        ),
+        binance_liq_fs(
+            LiqudationClusterCount(name=f"binance_liquidation_count_log_{h}s"),
+            _w(w["binance_horizon"]),
+        ),
+        bybit_liq_fs(
+            TradeSideLiquidationStrength(
+                name=f"bybit_trade_side_liquidation_strength_{w['bybit_fast']}s"
+            ),
+            _w(w["bybit_fast"]),
+        ),
+        bybit_liq_fs(
+            TradeSideLiquidationImbalance(
+                name=f"bybit_trade_side_liquidation_imbalance_{w['bybit_fast']}s"
+            ),
+            _w(w["bybit_fast"]),
+        ),
+        bybit_liq_fs(
+            LiqudationClusterTotalNotional(name=f"bybit_liquidation_total_notional_log_{h}s"),
+            _w(w["bybit_horizon"]),
+        ),
+        bybit_liq_fs(
+            LiquidationRecencyDecay(
+                name=f"bybit_liquidation_recency_decay_{w['bybit_fast']}s"
+            ),
+            _w(w["bybit_fast"]),
+        ),
+        binance_liq_fs(
+            TradeSideLiquidationToTradeFlowRatio(
+                name=f"binance_trade_side_liquidation_to_trade_flow_ratio_{h}s"
+            ),
+            _w(w["binance_horizon"]),
+        ),
+        bybit_liq_fs(
+            TradeSideLiquidationToTradeFlowRatio(
+                name=f"bybit_trade_side_liquidation_to_trade_flow_ratio_{w['bybit_fast']}s"
+            ),
+            _w(w["bybit_fast"]),
+        ),
+        trade_fs(
+            TradeSideFlowImbalance(name=f"trade_side_flow_imbalance_{w['trade_flow']}s"),
+            _w(w["trade_flow"]),
+        ),
+        bbo_fs(
+            TradeSideBboOrderFlowImbalance(
+                name=f"trade_side_bbo_order_flow_imbalance_{w['ofi']}s"
+            ),
+            _w(w["ofi"]),
+        ),
+        bbo_fs(
+            BboVolRegimeRatio(name=f"bbo_vol_regime_ratio_{w['vol_regime']}s"),
+            _w(w["vol_regime"]),
+        ),
+        bbo_fs(
+            BboRealizedVolBps(name=f"bbo_realized_vol_bps_log_{h}s"),
+            _w(h),
+        ),
     ]
+
+
+def filter_feature_specs(
+    feature_specs: Sequence[FeatureSpec],
+    feature_names: Sequence[str],
+) -> list[FeatureSpec]:
+    by_name = {spec.feature.name: spec for spec in feature_specs}
+    missing = [name for name in feature_names if name not in by_name]
+    if missing:
+        raise ValueError(
+            "Pool features are missing from build_feature_specs(): "
+            + ", ".join(missing)
+        )
+    return [by_name[name] for name in feature_names]
+
+
+def load_pool_feature_specs(pool_dir: Path, horizon_sec: int) -> list[FeatureSpec]:
+    from .disk_dataset import parse_column_description
+
+    _, feature_names = parse_column_description(pool_dir / "train.cd")
+    return filter_feature_specs(build_feature_specs(horizon_sec), feature_names)

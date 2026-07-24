@@ -50,7 +50,7 @@ class LiquidationFeature(Feature):
         least_recent = data["least_recent"]
 
         max_used_ts = trades_ts.copy()
-        mask = most_recent > least_recent
+        mask = (most_recent > least_recent) & (most_recent > 0)
         max_used_ts[mask] = liq_ts[most_recent[mask] - 1]
         return max_used_ts
 

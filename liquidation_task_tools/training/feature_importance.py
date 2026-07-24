@@ -41,11 +41,17 @@ def save_feature_importance(
     horizon_sec: int,
 ) -> tuple[Path, Path]:
     model = pipeline.model._model
-    importances = model.get_feature_importance(type="FeatureImportance")
+    feature_names = [spec.feature.name for spec in feature_specs]
+    importances = np.asarray(model.get_feature_importance(type="FeatureImportance"), dtype=np.float64)
+    if feature_names and len(feature_names) != importances.shape[0]:
+        raise ValueError(
+            f"Feature count mismatch: model returned {importances.shape[0]} importances, "
+            f"but {len(feature_names)} feature names were provided"
+        )
     fi_df = pl.DataFrame(
         {
-            "feature_name": [spec.feature.name for spec in feature_specs],
-            "importance": np.asarray(importances, dtype=np.float64),
+            "feature_name": feature_names,
+            "importance": importances,
         }
     ).sort("importance", descending=True)
 

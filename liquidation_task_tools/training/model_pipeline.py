@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 import numpy as np
@@ -11,7 +12,13 @@ from liquidation_task_tools.base import Feature
 from liquidation_task_tools.loaders import ParquetDataLoader
 from liquidation_task_tools.validation import ValidationErrorReason, validate
 
-from .models import supports_partial_fit, supports_warm_start_growth
+from .disk_dataset import (
+    TRAIN_CSV,
+    append_training_rows,
+    pool_train_data_path,
+    write_column_description,
+)
+from .models import supports_disk_fit, supports_partial_fit, supports_warm_start_growth
 
 Chunk = Mapping[str, pl.DataFrame]
 TargetBuilder = Callable[[Chunk], np.ndarray]
@@ -185,9 +192,22 @@ class ModelPipeline:
         self,
         log_i_chunk: Optional[int] = 1,
         on_chunk: Optional[Callable[[int], None]] = None,
+        pool_dir: Optional[Path] = None,
+        use_quantized_pool: bool = True,
     ) -> "ModelPipeline":
         if log_i_chunk is not None and log_i_chunk <= 0:
             raise ValueError("log_i_chunk must be positive or None")
+
+        if supports_disk_fit(self._model):
+            if pool_dir is None:
+                raise ValueError("pool_dir is required for disk-fit models")
+            return self._fit_from_disk(
+                pool_dir=pool_dir,
+                log_i_chunk=log_i_chunk,
+                on_chunk=on_chunk,
+                use_quantized_pool=use_quantized_pool,
+            )
+
         self._data_loader.reset()
 
         try:
@@ -204,6 +224,91 @@ class ModelPipeline:
 
         if log_i_chunk is not None:
             print(f"Training finished: chunks={trained_chunks}")
+        return self
+
+    def materialize_pool(
+        self,
+        pool_dir: Path,
+        log_i_chunk: Optional[int] = 1,
+        on_chunk: Optional[Callable[[int], None]] = None,
+    ) -> tuple[Path, Path, int, int]:
+        return self._materialize_training_pool(pool_dir, log_i_chunk, on_chunk)
+
+    def _materialize_training_pool(
+        self,
+        pool_dir: Path,
+        log_i_chunk: Optional[int],
+        on_chunk: Optional[Callable[[int], None]],
+    ) -> tuple[Path, Path, int, int]:
+        pool_dir.mkdir(parents=True, exist_ok=True)
+        data_path = pool_dir / TRAIN_CSV
+        cd_path = pool_dir / "train.cd"
+        feature_names = [spec.feature.name for spec in self._feature_specs]
+        write_column_description(cd_path, feature_names, has_weight=True)
+
+        total_rows = 0
+        trained_chunks = 0
+
+        self._data_loader.reset()
+        try:
+            with open(data_path, "wb") as dataset_file:
+                for chunk_idx, chunk in enumerate(self._data_loader, start=1):
+                    X = self._compute_feature_matrix(chunk)
+                    y = self._compute_target(chunk)
+                    if y.shape[0] != X.shape[0]:
+                        raise ValueError("Target size must match feature matrix rows")
+
+                    sample_weight = self._compute_sample_weights(chunk)
+                    if sample_weight is None:
+                        raise ValueError("Disk-fit models require sample weights")
+                    if sample_weight.shape[0] != X.shape[0]:
+                        raise ValueError("sample_weight size must match feature matrix rows")
+
+                    X, y, sample_weight = self._filter_training_rows(X, y, sample_weight)
+                    if X.shape[0] != 0:
+                        total_rows += append_training_rows(dataset_file, X, y, sample_weight)
+                        trained_chunks += 1
+                        if log_i_chunk is not None and chunk_idx % log_i_chunk == 0:
+                            print(f"Materialized chunk={chunk_idx} rows={X.shape[0]}")
+
+                    if on_chunk is not None:
+                        on_chunk(chunk_idx)
+        finally:
+            self._data_loader.reset()
+
+        if trained_chunks == 0 or total_rows == 0:
+            raise ValueError("No non-empty chunks were used for training")
+
+        return data_path, cd_path, trained_chunks, total_rows
+
+    def _fit_from_disk(
+        self,
+        pool_dir: Path,
+        log_i_chunk: Optional[int],
+        on_chunk: Optional[Callable[[int], None]],
+        use_quantized_pool: bool,
+    ) -> "ModelPipeline":
+        data_path, cd_path, trained_chunks, total_rows = self._materialize_training_pool(
+            pool_dir=pool_dir,
+            log_i_chunk=log_i_chunk,
+            on_chunk=on_chunk,
+        )
+
+        if log_i_chunk is not None:
+            print(
+                f"Materialization finished: chunks={trained_chunks} rows={total_rows} "
+                f"pool={data_path}"
+            )
+            print("Training CatBoost from disk pool...")
+
+        self._model.fit_from_pool(
+            data_path,
+            cd_path,
+            use_quantized=use_quantized_pool,
+        )
+
+        if log_i_chunk is not None:
+            print("Training finished")
         return self
 
     def _prepare_prediction_matrix(self, chunk: Chunk) -> np.ndarray:

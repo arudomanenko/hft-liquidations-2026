@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+"""
+Run inference on saved regression models.
+
+Feature set must match compute_features.py / train_from_disk.py.
+"""
+
+import argparse
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from liquidation_task_tools.loaders import ParquetDataLoader
+from liquidation_task_tools.training.artifacts import ARTIFACTS_ROOT, resolve_latest_run_dir
 from liquidation_task_tools.training.experiment import (
     BINANCE_BTC_TRADES,
     MIN_TURNOVER_PER_DAY,
@@ -21,20 +29,19 @@ from liquidation_task_tools.training.experiment import (
 )
 from liquidation_task_tools.training.metrics import evaluate_predictions
 from liquidation_task_tools.training.model_pipeline import RegressionPipeline
-from liquidation_task_tools.training.models import CatBoostChunkRegressor
+from liquidation_task_tools.training.models import CatBoostDiskRegressor
 from liquidation_task_tools.training.postprocess import collect_predictions
 
-MODEL_DIR = Path("artifacts/regression")
 SINCE = "2026-02-01"
 UNTIL = "2026-03-01"
 CHUNK_HOURS = 1
-MAX_FILTER_FRACTION = 0.30
+MAX_FILTER_FRACTION = 0.50
 
 
-def load_model(cbm_path: Path) -> CatBoostChunkRegressor:
+def load_model(cbm_path: Path) -> CatBoostDiskRegressor:
     from catboost import CatBoostRegressor
 
-    wrapper = CatBoostChunkRegressor(verbose=False, allow_writing_files=False)
+    wrapper = CatBoostDiskRegressor(verbose=False, allow_writing_files=False)
     wrapper._model = CatBoostRegressor()
     wrapper._model.load_model(str(cbm_path))
     wrapper._fitted = True
@@ -42,7 +49,7 @@ def load_model(cbm_path: Path) -> CatBoostChunkRegressor:
 
 
 def build_pipeline(
-    model: CatBoostChunkRegressor,
+    model: CatBoostDiskRegressor,
     feature_specs,
     loader: ParquetDataLoader,
 ) -> RegressionPipeline:
@@ -137,15 +144,26 @@ def evaluate_model_file(
     return result
 
 
-def main() -> None:
+def resolve_run_dir(run_dir: Path | None = None) -> Path:
+    if run_dir is not None:
+        if not run_dir.is_dir():
+            raise FileNotFoundError(f"Run directory not found: {run_dir}")
+        return run_dir
+    return resolve_latest_run_dir(ARTIFACTS_ROOT)
+
+
+def main(run_dir: Path | None = None) -> None:
     since_ts_sec = to_utc_ts_sec(SINCE)
     until_ts_sec = to_utc_ts_sec(UNTIL)
     chunk_sec = CHUNK_HOURS * 60 * 60
 
     datafiles = make_datafiles(resolve_data_root())
-    cbm_paths = sorted(MODEL_DIR.glob("*.cbm"))
+    model_dir = resolve_run_dir(run_dir)
+    cbm_paths = sorted(model_dir.glob("*.cbm"))
     if not cbm_paths:
-        raise FileNotFoundError(f"No .cbm models found in {MODEL_DIR}")
+        raise FileNotFoundError(f"No .cbm models found in {model_dir}")
+
+    print(f"Using run directory: {model_dir}")
 
     all_results: list[pl.DataFrame] = []
     for cbm_path in cbm_paths:
@@ -156,7 +174,7 @@ def main() -> None:
                 until_ts_sec=until_ts_sec,
                 chunk_sec=chunk_sec,
                 max_filter_fraction=MAX_FILTER_FRACTION,
-                output_dir=MODEL_DIR,
+                output_dir=model_dir,
             )
         )
 
@@ -166,10 +184,18 @@ def main() -> None:
             .filter(pl.col("kept_turnover_per_day") >= MIN_TURNOVER_PER_DAY)
             .sort(["horizon_sec", "score_bps"], descending=[False, True])
         )
-        summary_path = MODEL_DIR / "inference_summary.csv"
+        summary_path = model_dir / "inference_summary.csv"
         summary.write_csv(summary_path)
         print(f"\nSaved summary to: {summary_path} ({summary.height} rows)")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Run inference on saved regression models.")
+    parser.add_argument(
+        "--run-dir",
+        type=Path,
+        default=None,
+        help="Experiment run directory under artifacts/regression (default: latest run).",
+    )
+    args = parser.parse_args()
+    main(run_dir=args.run_dir)
