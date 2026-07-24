@@ -1,130 +1,210 @@
 from __future__ import annotations
 
-"""
-Materialize the curated 12-feature pool for horizons 30s / 120s / 300s.
+"""Build compact, deterministic, disk-backed training pools."""
 
-The pool is liquidation-cascade centered, with three BBO microstructure signals
-for immediate book pressure.
-"""
-
-import json
 import argparse
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
+
+from liquidation_task_tools.training.disk_dataset import PoolWriter
 from liquidation_task_tools.training.experiment import (
     HORIZONS_SEC,
-    TimeProgressBar,
+    INSTRUMENTS,
+    TRAIN_END,
+    TRAIN_START,
     build_feature_specs,
     build_regression_target_builder,
     build_sample_weights,
+    feature_names,
     format_utc,
-    make_datafiles,
-    make_loader,
+    make_instrument_loader,
     resolve_data_root,
+    schema_fingerprint,
     to_utc_ts_sec,
 )
 from liquidation_task_tools.training.model_pipeline import RegressionPipeline
 
-TRAIN_UNTIL = "2026-02-01"
-TRAIN_DAYS = 62
-TRAIN_CHUNK_HOURS = 1
-EXPERIMENT = "core"
-POOLS_ROOT = Path("artifacts/pools")
+DEFAULT_EXPERIMENT = "final_v1"
+DEFAULT_POOLS_ROOT = Path("artifacts/pools")
+DEFAULT_CHUNK_HOURS = 1
+DEFAULT_SAMPLE_EVERY = 128
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Materialize feature pools for selected horizons."
+        description=(
+            "Materialize sampled BTC+ETH CatBoost pools. Completed pools are "
+            "never overwritten; rerun a missing --horizon to resume."
+        )
     )
     parser.add_argument(
         "--horizon",
         type=int,
         action="append",
-        choices=list(HORIZONS_SEC),
-        metavar="SEC",
-        help=(
-            "Materialize only selected horizon(s) in seconds. "
-            f"Can be repeated. Default: all ({', '.join(map(str, HORIZONS_SEC))})."
-        ),
+        choices=HORIZONS_SEC,
+        help="Horizon to build; repeat for several. Default: all.",
     )
+    parser.add_argument("--experiment", default=DEFAULT_EXPERIMENT)
+    parser.add_argument("--pools-root", type=Path, default=DEFAULT_POOLS_ROOT)
+    parser.add_argument("--sample-every", type=int, default=DEFAULT_SAMPLE_EVERY)
+    parser.add_argument("--chunk-hours", type=int, default=DEFAULT_CHUNK_HOURS)
+    parser.add_argument("--train-start", default=TRAIN_START)
+    parser.add_argument("--train-end", default=TRAIN_END)
     return parser.parse_args()
 
 
-def resolve_horizons(horizons: list[int] | None) -> list[int]:
-    if not horizons:
-        return list(HORIZONS_SEC)
-    return list(dict.fromkeys(horizons))
+def resolve_horizons(values: list[int] | None) -> list[int]:
+    return list(dict.fromkeys(values or HORIZONS_SEC))
 
 
 def materialize_horizon(
+    *,
     horizon_sec: int,
-    datafiles,
-    train_from_ts_sec: int,
-    train_until_ts_sec: int,
-    train_chunk_sec: int,
+    experiment: str,
+    pools_root: Path,
+    sample_every: int,
+    chunk_sec: int,
+    train_start_ts_sec: int,
+    train_end_ts_sec: int,
+    data_root: Path,
 ) -> Path:
-    loader = make_loader(datafiles, train_chunk_sec, train_from_ts_sec, train_until_ts_sec)
-    feature_specs = build_feature_specs(horizon_sec)
-    pool_dir = POOLS_ROOT / f"{EXPERIMENT}_{horizon_sec}s"
+    if sample_every <= 0:
+        raise ValueError("sample_every must be positive")
+    pool_dir = pools_root / f"{experiment}_{horizon_sec}s"
+    meta_path = pool_dir / "meta.json"
+    if meta_path.is_file() and (pool_dir / "train.csv").is_file():
+        print(f"Skip completed pool: {pool_dir}")
+        return pool_dir
+    if pool_dir.exists() and any(pool_dir.iterdir()):
+        raise FileExistsError(
+            f"incomplete/non-empty pool exists: {pool_dir}; inspect it before retrying"
+        )
 
-    pipeline = RegressionPipeline(
-        model=object(),
-        feature_specs=feature_specs,
-        data_loader=loader,
-        target_builder=build_regression_target_builder(horizon_sec),
-        sample_weight_builder=build_sample_weights,
-    )
+    reference_specs = build_feature_specs(horizon_sec)
+    names = feature_names(reference_specs)
+    per_instrument: dict[str, dict[str, int]] = {}
+    total_valid_rows = 0
 
-    print(f"\n=== Materialize {EXPERIMENT}/{horizon_sec}s ===")
-    print("Window:", format_utc(loader.data_start_ts), "->", format_utc(loader.data_end_ts))
+    print(f"\n=== Build {experiment}/{horizon_sec}s ===")
+    print("Instruments:", ", ".join(i.ticker for i in INSTRUMENTS))
+    print(f"Sampling: one of every {sample_every} valid rows")
     print("Pool:", pool_dir)
 
-    progress = TimeProgressBar(
-        label=f"Features {EXPERIMENT}/{horizon_sec}s",
-        start_ts_us=loader.data_start_ts,
-        end_ts_us=loader.data_end_ts,
-        chunk_sec=train_chunk_sec,
-    )
-    progress.start()
-    try:
-        tsv_path, cd_path, n_chunks, n_rows = pipeline.materialize_pool(
-            pool_dir, log_i_chunk=None, on_chunk=progress.update
-        )
-    finally:
-        progress.finish()
+    with PoolWriter(pool_dir, names) as writer:
+        for instrument in INSTRUMENTS:
+            loader = make_instrument_loader(
+                data_root,
+                instrument,
+                chunk_sec,
+                train_start_ts_sec,
+                train_end_ts_sec,
+            )
+            specs = build_feature_specs(
+                horizon_sec,
+                trades_key=instrument.trades_key,
+                bbo_key=instrument.bbo_key,
+                binance_liq_key=instrument.binance_liquidations_key,
+                bybit_liq_key=instrument.bybit_liquidations_key,
+            )
+            if feature_names(specs) != names:
+                raise ValueError("instrument feature schemas differ")
+            pipeline = RegressionPipeline(
+                model=None,
+                feature_specs=specs,
+                target_builder=build_regression_target_builder(
+                    horizon_sec,
+                    trades_key=instrument.trades_key,
+                    bbo_key=instrument.bbo_key,
+                ),
+                sample_weight_builder=lambda chunk, key=instrument.trades_key: (
+                    build_sample_weights(chunk, trades_key=key)
+                ),
+            )
 
-    meta = {
-        "experiment": EXPERIMENT,
+            valid_offset = 0
+            sampled_before = writer.n_rows
+            raw_rows = 0
+            loader.reset()
+            try:
+                for chunk_idx, chunk in enumerate(loader, start=1):
+                    raw_rows += chunk[instrument.trades_key].height
+                    X, y, weights = pipeline.build_training_batch(chunk)
+                    row_ids = np.arange(y.size, dtype=np.int64) + valid_offset
+                    selected = row_ids % sample_every == 0
+                    valid_offset += y.size
+                    if np.any(selected):
+                        writer.append(X[selected], y[selected], weights[selected])
+                    if chunk_idx % 24 == 0:
+                        day = chunk_idx // 24
+                        print(
+                            f"{instrument.name}/{horizon_sec}s: day={day:02d} "
+                            f"sampled={writer.n_rows - sampled_before:,}",
+                            flush=True,
+                        )
+            finally:
+                loader.reset()
+
+            per_instrument[instrument.name] = {
+                "raw_rows": raw_rows,
+                "valid_rows": valid_offset,
+                "sampled_rows": writer.n_rows - sampled_before,
+            }
+            total_valid_rows += valid_offset
+
+    metadata = {
+        "format_version": 1,
+        "experiment": experiment,
         "horizon_sec": horizon_sec,
         "pool_dir": str(pool_dir),
-        "train_csv": str(tsv_path),
-        "train_cd": str(cd_path),
-        "n_chunks": n_chunks,
-        "n_rows": n_rows,
-        "feature_names": [spec.feature.name for spec in feature_specs],
+        "train_csv": str(pool_dir / "train.csv"),
+        "train_cd": str(pool_dir / "train.cd"),
+        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "feature_names": names,
+        "feature_schema_sha256": schema_fingerprint(names),
+        "n_features": len(names),
+        "sample_every": sample_every,
+        "valid_rows_before_sampling": total_valid_rows,
+        "sampled_rows": sum(x["sampled_rows"] for x in per_instrument.values()),
+        "instruments": per_instrument,
         "train_window": {
-            "start": format_utc(loader.data_start_ts),
-            "end": format_utc(loader.data_end_ts),
+            "start": format_utc(train_start_ts_sec * 1_000_000),
+            "end": format_utc(train_end_ts_sec * 1_000_000),
         },
+        "bybit_latency_ms": 200,
+        "chunk_sec": chunk_sec,
     }
-    (pool_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
-    print(f"Done: chunks={n_chunks} rows={n_rows}")
+    meta_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+    print(
+        f"Done {horizon_sec}s: sampled_rows={metadata['sampled_rows']:,}, "
+        f"features={len(names)}"
+    )
     return pool_dir
 
 
 def main() -> None:
     args = parse_args()
-    horizons_sec = resolve_horizons(args.horizon)
+    data_root = resolve_data_root()
+    args.pools_root.mkdir(parents=True, exist_ok=True)
+    start = to_utc_ts_sec(args.train_start)
+    end = to_utc_ts_sec(args.train_end)
+    if end <= start:
+        raise ValueError("train-end must be after train-start")
+    if args.chunk_hours <= 0:
+        raise ValueError("chunk-hours must be positive")
 
-    train_until_ts_sec = to_utc_ts_sec(TRAIN_UNTIL)
-    train_from_ts_sec = train_until_ts_sec - TRAIN_DAYS * 24 * 60 * 60
-    train_chunk_sec = TRAIN_CHUNK_HOURS * 60 * 60
-    datafiles = make_datafiles(resolve_data_root())
-    POOLS_ROOT.mkdir(parents=True, exist_ok=True)
-
-    for horizon_sec in horizons_sec:
+    for horizon_sec in resolve_horizons(args.horizon):
         materialize_horizon(
-            horizon_sec, datafiles, train_from_ts_sec, train_until_ts_sec, train_chunk_sec
+            horizon_sec=horizon_sec,
+            experiment=args.experiment,
+            pools_root=args.pools_root,
+            sample_every=args.sample_every,
+            chunk_sec=args.chunk_hours * 3600,
+            train_start_ts_sec=start,
+            train_end_ts_sec=end,
+            data_root=data_root,
         )
 
 

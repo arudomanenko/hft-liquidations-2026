@@ -1,14 +1,8 @@
-from .models import build_model
-from .model_pipeline import (
-    FeatureSpec,
-    ModelPipeline,
-    RegressionPipeline,
-)
+from .model_pipeline import FeatureSpec, RegressionPipeline
+from .models import CatBoostDiskRegressor
 
 __all__ = [
-    "build_model",
+    "CatBoostDiskRegressor",
     "FeatureSpec",
-    "ModelPipeline",
     "RegressionPipeline",
 ]
-

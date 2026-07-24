@@ -1,0 +1,6 @@
+catboost==1.2.10
+matplotlib==3.6.3
+numpy==1.26.4
+pandas==3.0.2
+polars==1.41.1
+pyarrow==24.0.0

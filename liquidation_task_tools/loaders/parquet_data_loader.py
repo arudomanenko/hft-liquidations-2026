@@ -1,10 +1,8 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, List, Optional
-
 import polars as pl
 
-from liquidation_task_tools.constants import MICROSECOND, MILLISECOND, SECOND, TWO_WEEKS_SEC
+from liquidation_task_tools.constants import MICROSECOND, MILLISECOND, SECOND
 
 
 class ParquetDataLoader:
@@ -49,6 +47,7 @@ class ParquetDataLoader:
         return (
             self._lf_by_path[path]
             .filter((pl.col("timestamp") >= ts_from) & (pl.col("timestamp") < ts_to))
+            .sort("timestamp", maintain_order=True)
             .collect()
         )
 
@@ -62,13 +61,13 @@ class ParquetDataLoader:
 
     def __init__(
         self,
-        datafiles: List[Datafile],
+        datafiles: list[Datafile],
         window: int,
         timescale: InputTimeScale,
-        since: Optional[int] = None,
-        until: Optional[int] = None,
-        lookback_by_name: Optional[Dict[str, int]] = None,
-        lookahead_by_name: Optional[Dict[str, int]] = None,
+        since: int | None = None,
+        until: int | None = None,
+        lookback_by_name: dict[str, int] | None = None,
+        lookahead_by_name: dict[str, int] | None = None,
     ) -> None:
         self._datafiles = datafiles
         self._time_window_us = self._window_to_us(window, timescale)
@@ -82,8 +81,12 @@ class ParquetDataLoader:
         }
 
         self._lf_by_path = {d.path: self._scan(d.path) for d in datafiles}
-        self._first_ts_by_name = {d.name: self._first_ts(self._lf_by_path[d.path]) for d in datafiles}
-        self._last_ts_by_name = {d.name: self._last_ts(self._lf_by_path[d.path]) for d in datafiles}
+        self._first_ts_by_name = {
+            d.name: self._first_ts(self._lf_by_path[d.path]) for d in datafiles
+        }
+        self._last_ts_by_name = {
+            d.name: self._last_ts(self._lf_by_path[d.path]) for d in datafiles
+        }
 
         file_start_ts = min(self._first_ts_by_name.values())
         if since is None:
@@ -99,36 +102,10 @@ class ParquetDataLoader:
 
         self._ts_from = self._data_start_ts
 
-    def get_particular_time(self, from_ts: int, to_ts: int) -> Dict[str, pl.DataFrame]:
-        return {d.name: self._load_part(d.path, from_ts, to_ts) for d in self._datafiles}
-
-    def get_first_two_weeks(self) -> Dict[str, pl.DataFrame]:
-        from_ts = self._data_start_ts
-        to_ts = from_ts + TWO_WEEKS_SEC * SECOND
-        return self.get_particular_time(from_ts, to_ts)
-
-    def get_first_day(self) -> Dict[str, pl.DataFrame]:
-        from_ts = self._data_start_ts
-        to_ts = from_ts + 24 * 60 * 60 * SECOND
-        return self.get_particular_time(from_ts, to_ts)
-
-    def get_first_hour(self) -> Dict[str, pl.DataFrame]:
-        from_ts = self._data_start_ts
-        to_ts = from_ts + 60 * 60 * SECOND
-        return self.get_particular_time(from_ts, to_ts)
-
-    @property
-    def data_start_ts(self) -> int:
-        return self._data_start_ts
-
-    @property
-    def data_end_ts(self) -> int:
-        return self._data_end_ts
-
     def __iter__(self):
         return self
 
-    def __next__(self) -> Dict[str, pl.DataFrame]:
+    def __next__(self) -> dict[str, pl.DataFrame]:
         if self._ts_from >= self._data_end_ts:
             raise StopIteration
 
@@ -137,7 +114,10 @@ class ParquetDataLoader:
         for d in self._datafiles:
             lookback_us = self._lookback_us_by_name.get(d.name, 0)
             lookahead_us = self._lookahead_us_by_name.get(d.name, 0)
-            load_from = max(self._ts_from - lookback_us, self._first_ts_by_name[d.name])
+            load_from = max(
+                self._ts_from - lookback_us,
+                self._first_ts_by_name[d.name],
+            )
             load_to = min(ts_to + lookahead_us, self._data_end_ts)
             chunk[d.name] = self._load_part(d.path, load_from, load_to)
         self._ts_from = ts_to

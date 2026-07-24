@@ -1,0 +1,50 @@
+{
+  "bybit_latency_ms": 200,
+  "chunk_sec": 3600,
+  "created_at_utc": "2026-07-24T17:31:02.616153+00:00",
+  "experiment": "final_v1",
+  "feature_names": [
+    "instrument_id",
+    "trade_side",
+    "binance_trade_side_liquidation_strength_120s",
+    "binance_trade_side_liquidation_imbalance_120s",
+    "binance_trade_side_liquidation_strength_15s",
+    "binance_liquidation_total_notional_log_120s",
+    "binance_liquidation_count_log_120s",
+    "bybit_trade_side_liquidation_strength_30s",
+    "bybit_trade_side_liquidation_imbalance_30s",
+    "bybit_liquidation_total_notional_log_120s",
+    "bybit_liquidation_recency_decay_30s",
+    "trade_side_queue_imbalance",
+    "trade_side_bbo_ofi_depth_norm_15s",
+    "trade_side_bbo_mid_delta_15s",
+    "trade_side_bbo_mid_delta_120s",
+    "bbo_realized_volatility_log_120s"
+  ],
+  "feature_schema_sha256": "c156446fa90000c2c6c0a84dcb3c20c7700c5ee4b9273cd934b4c01be5bcb1d2",
+  "format_version": 1,
+  "horizon_sec": 120,
+  "instruments": {
+    "btcusdt": {
+      "raw_rows": 211389463,
+      "sampled_rows": 1651413,
+      "valid_rows": 211380825
+    },
+    "ethusdt": {
+      "raw_rows": 388981166,
+      "sampled_rows": 3038788,
+      "valid_rows": 388964828
+    }
+  },
+  "n_features": 16,
+  "pool_dir": "artifacts/pools/final_v1_120s",
+  "sample_every": 128,
+  "sampled_rows": 4690201,
+  "train_cd": "artifacts/pools/final_v1_120s/train.cd",
+  "train_csv": "artifacts/pools/final_v1_120s/train.csv",
+  "train_window": {
+    "end": "2026-02-01 00:00:00 UTC",
+    "start": "2025-12-01 00:00:00 UTC"
+  },
+  "valid_rows_before_sampling": 600345653
+}

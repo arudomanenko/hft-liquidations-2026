@@ -2,7 +2,12 @@ from .constants import (
     MICROSECOND,
     MILLISECOND,
     SECOND,
-    TWO_WEEKS_SEC,
     BYBIT_LIQUIDATION_DELAY_US,
 )
 
+__all__ = [
+    "BYBIT_LIQUIDATION_DELAY_US",
+    "MICROSECOND",
+    "MILLISECOND",
+    "SECOND",
+]

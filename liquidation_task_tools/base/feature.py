@@ -15,7 +15,3 @@ class Feature(ABC):
     def calculate(self, **data) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         raise NotImplementedError
 
-    @abstractmethod
-    def calculate_max_used_ts(self, **data) -> np.ndarray:
-        raise NotImplementedError
-

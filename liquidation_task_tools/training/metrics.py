@@ -1,108 +1,73 @@
 from __future__ import annotations
 
-import math
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import polars as pl
 
-from liquidation_task_tools.loaders import ParquetDataLoader
-
-from . import postprocess
+from .experiment import MIN_TURNOVER_PER_DAY
 
 
-def weighted_regression_errors(
-    scores: np.ndarray,
-    pnl: np.ndarray,
-    weights: np.ndarray,
-) -> tuple[float, float]:
-    target_badness = -pnl
-    err = scores - target_badness
-    weight_sum = float(weights.sum(dtype=np.float64))
-    if weight_sum == 0.0:
-        return np.nan, np.nan
-    rmse = math.sqrt(float((weights * err * err).sum(dtype=np.float64)) / weight_sum)
-    mae = float((weights * np.abs(err)).sum(dtype=np.float64)) / weight_sum
-    return rmse, mae
-
-
-def compute_filter_fraction_metrics(
+def combine_instrument_sums(
     *,
     experiment_name: str,
     horizon_sec: int,
-    eligible_size: int,
-    eval_days: float,
-    max_filter_fraction: float,
-    cum_filtered_weight: np.ndarray,
-    cum_filtered_weighted_pnl: np.ndarray,
-    total_weight: float,
-    total_weighted_pnl: float,
-    pnl_all: float,
-    weighted_rmse: float,
-    weighted_mae: float,
+    fractions: Sequence[float],
+    evaluation_days: float,
+    sums_by_instrument: Mapping[str, Mapping[str, np.ndarray | float | int]],
 ) -> pl.DataFrame:
-    max_filter_fraction = float(np.clip(max_filter_fraction, 0.0, 1.0))
-    frac_steps = max(1, int(round(max_filter_fraction * 100)))
+    fractions_array = np.asarray(fractions, dtype=np.float64)
+    total_weight = sum(float(item["total_weight"]) for item in sums_by_instrument.values())
+    total_weighted_pnl = sum(
+        float(item["total_weighted_pnl"]) for item in sums_by_instrument.values()
+    )
+    filtered_weight = sum(
+        np.asarray(item["filtered_weight"], dtype=np.float64)
+        for item in sums_by_instrument.values()
+    )
+    filtered_weighted_pnl = sum(
+        np.asarray(item["filtered_weighted_pnl"], dtype=np.float64)
+        for item in sums_by_instrument.values()
+    )
+    kept_weight = total_weight - filtered_weight
+    kept_weighted_pnl = total_weighted_pnl - filtered_weighted_pnl
+    pnl_all = total_weighted_pnl / total_weight
+    pnl_kept = np.divide(
+        kept_weighted_pnl,
+        kept_weight,
+        out=np.full_like(kept_weight, np.nan),
+        where=kept_weight > 0,
+    )
+    pnl_filtered = np.divide(
+        filtered_weighted_pnl,
+        filtered_weight,
+        out=np.full_like(filtered_weight, np.nan),
+        where=filtered_weight > 0,
+    )
 
-    rows = []
-    for frac in np.linspace(0.0, max_filter_fraction, frac_steps + 1):
-        k = int(eligible_size * frac)
-
-        filtered_weight = float(cum_filtered_weight[k])
-        filtered_weighted_pnl = float(cum_filtered_weighted_pnl[k])
-
-        kept_weight = total_weight - filtered_weight
-        kept_weighted_pnl = total_weighted_pnl - filtered_weighted_pnl
-
-        pnl_kept = np.nan if kept_weight == 0.0 else kept_weighted_pnl / kept_weight
-        pnl_filtered = np.nan if filtered_weight == 0.0 else filtered_weighted_pnl / filtered_weight
-
-        rows.append(
-            {
-                "experiment": experiment_name,
-                "horizon_sec": horizon_sec,
-                "filter_fraction": float(frac),
-                "score_bps": pnl_kept - pnl_all,
-                "pnl_all_bps": pnl_all,
-                "pnl_kept_bps": pnl_kept,
-                "pnl_filtered_bps": pnl_filtered,
-                "filtered_turnover_per_day": filtered_weight / eval_days,
-                "kept_turnover_per_day": kept_weight / eval_days,
-                "weighted_rmse_badness_bps": weighted_rmse,
-                "weighted_mae_badness_bps": weighted_mae,
-            }
+    result = pl.DataFrame(
+        {
+            "experiment": [experiment_name] * fractions_array.size,
+            "horizon_sec": [horizon_sec] * fractions_array.size,
+            "filter_fraction": fractions_array,
+            "keep_fraction": 1.0 - fractions_array,
+            "score_bps": pnl_kept - pnl_all,
+            "pnl_all_bps": [pnl_all] * fractions_array.size,
+            "pnl_kept_bps": pnl_kept,
+            "pnl_filtered_bps": pnl_filtered,
+            "filtered_turnover_per_day": filtered_weight / evaluation_days,
+            "kept_turnover_per_day": kept_weight / evaluation_days,
+        }
+    )
+    return result.with_columns(
+        (pl.col("kept_turnover_per_day") >= MIN_TURNOVER_PER_DAY).alias(
+            "turnover_constraint_met"
         )
-    return pl.DataFrame(rows)
+    )
 
 
-def evaluate_predictions(
-    scores: np.ndarray,
-    pnl: np.ndarray,
-    valid_mask: np.ndarray,
-    weights: np.ndarray,
-    loader: ParquetDataLoader,
-    *,
-    experiment_name: str,
-    horizon_sec: int,
-    max_filter_fraction: float,
-) -> pl.DataFrame:
-    eligible_scores, eligible_pnl, eligible_weights = postprocess.select_eligible_rows(
-        scores, pnl, valid_mask, weights, horizon_sec
-    )
-    weighted_rmse, weighted_mae = weighted_regression_errors(eligible_scores, eligible_pnl, eligible_weights)
-    cum_filtered_weight, cum_filtered_weighted_pnl, total_weight, total_weighted_pnl, pnl_all = (
-        postprocess.worst_first_cumulatives(eligible_scores, eligible_pnl, eligible_weights)
-    )
-    return compute_filter_fraction_metrics(
-        experiment_name=experiment_name,
-        horizon_sec=horizon_sec,
-        eligible_size=eligible_scores.size,
-        eval_days=postprocess.eval_days(loader),
-        max_filter_fraction=max_filter_fraction,
-        cum_filtered_weight=cum_filtered_weight,
-        cum_filtered_weighted_pnl=cum_filtered_weighted_pnl,
-        total_weight=total_weight,
-        total_weighted_pnl=total_weighted_pnl,
-        pnl_all=pnl_all,
-        weighted_rmse=weighted_rmse,
-        weighted_mae=weighted_mae,
-    )
+def best_valid_row(curve: pl.DataFrame) -> dict | None:
+    valid = curve.filter(pl.col("turnover_constraint_met"))
+    if valid.is_empty():
+        return None
+    return valid.sort("score_bps", descending=True).row(0, named=True)

@@ -35,6 +35,9 @@ htmlcov/
 .idea/
 .vscode/
 
-# Project data and artifacts
-artifacts/
+# Project data and artifacts. Only the compact, inference-ready bundle belongs
+# in git; raw pools, quantized pools, logs, and exploratory runs stay local.
+artifacts/*
+!artifacts/final/
+!artifacts/final/**
 liquidation_task/

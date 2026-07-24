@@ -3,10 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import numpy as np
 import polars as pl
 
-from .model_pipeline import FeatureSpec, RegressionPipeline
+from .model_pipeline import FeatureSpec
+from .models import CatBoostDiskRegressor
 
 
 def plot_feature_importance(csv_path: Path) -> Path:
@@ -34,15 +34,14 @@ def plot_feature_importance(csv_path: Path) -> Path:
 
 
 def save_feature_importance(
-    pipeline: RegressionPipeline,
+    model: CatBoostDiskRegressor,
     feature_specs: list[FeatureSpec],
     output_dir: Path,
     experiment_name: str,
     horizon_sec: int,
 ) -> tuple[Path, Path]:
-    model = pipeline.model._model
     feature_names = [spec.feature.name for spec in feature_specs]
-    importances = np.asarray(model.get_feature_importance(type="FeatureImportance"), dtype=np.float64)
+    importances = model.feature_importance()
     if feature_names and len(feature_names) != importances.shape[0]:
         raise ValueError(
             f"Feature count mismatch: model returned {importances.shape[0]} importances, "

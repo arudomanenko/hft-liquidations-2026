@@ -36,6 +36,18 @@ class TestParquetDataLoader(unittest.TestCase):
             self.assertIn("trades", chunks[0])
             self.assertGreaterEqual(chunks[0]["trades"].height, 1)
 
+    def test_loaded_parts_are_sorted_for_searchsorted_consumers(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "events.parquet"
+            write_parquet(path, [2 * SECOND, SECOND, 3 * SECOND])
+            loader = ParquetDataLoader(
+                datafiles=[ParquetDataLoader.Datafile(name="events", path=str(path))],
+                window=3,
+                timescale=ParquetDataLoader.InputTimeScale.sec,
+            )
+            loaded = next(loader)["events"]["timestamp"].to_list()
+            self.assertEqual(loaded, sorted(loaded))
+
 
 if __name__ == "__main__":
     unittest.main()

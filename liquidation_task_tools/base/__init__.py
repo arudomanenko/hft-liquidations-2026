@@ -1,3 +1,3 @@
 from .feature import Feature
-from .analyzer import FeatureAnalyzer
 
+__all__ = ["Feature"]
