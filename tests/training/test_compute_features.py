@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 import polars as pl
 
-from compute_features import materialize_horizon
+from compute_features import DEFAULT_SAMPLE_EVERY, materialize_horizon
 from liquidation_task_tools.constants import SECOND
 from liquidation_task_tools.training.experiment import (
     INSTRUMENTS,
@@ -83,6 +83,9 @@ def market_chunk(instrument, trade_times_sec):
 
 
 class TestComputeFeatures(unittest.TestCase):
+    def test_default_train_sample_is_strictly_lightweight(self):
+        self.assertEqual(DEFAULT_SAMPLE_EVERY, 1024)
+
     def test_live_materializer_uses_shared_features_and_stable_sampling(self):
         instrument = INSTRUMENTS[0]
         chunks = [
@@ -113,6 +116,12 @@ class TestComputeFeatures(unittest.TestCase):
         expected_features = np.vstack(
             [pipeline.build_training_batch(chunk)[0][0] for chunk in chunks]
         )
+        feature_batch_sizes = []
+        original_compute = RegressionPipeline.compute_feature_matrix
+
+        def record_feature_batch(pipeline_self, chunk):
+            feature_batch_sizes.append(chunk[instrument.trades_key].height)
+            return original_compute(pipeline_self, chunk)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = Path(tmp_dir)
@@ -121,6 +130,11 @@ class TestComputeFeatures(unittest.TestCase):
                 patch(
                     "compute_features.make_instrument_loader",
                     return_value=loader,
+                ),
+                patch.object(
+                    RegressionPipeline,
+                    "compute_feature_matrix",
+                    new=record_feature_batch,
                 ),
             ):
                 pool_dir = materialize_horizon(
@@ -133,6 +147,20 @@ class TestComputeFeatures(unittest.TestCase):
                     train_end_ts_sec=400,
                     data_root=tmp,
                 )
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "completed pool configuration differs",
+                ):
+                    materialize_horizon(
+                        horizon_sec=30,
+                        experiment="unit",
+                        pools_root=tmp,
+                        sample_every=3,
+                        chunk_sec=3600,
+                        train_start_ts_sec=0,
+                        train_end_ts_sec=400,
+                        data_root=tmp,
+                    )
 
             rows = np.loadtxt(pool_dir / "train.csv", delimiter=",")
             metadata = json.loads((pool_dir / "meta.json").read_text())
@@ -149,6 +177,7 @@ class TestComputeFeatures(unittest.TestCase):
         self.assertEqual(metadata["sampled_rows"], 2)
         self.assertEqual(metadata["n_features"], 16)
         self.assertEqual(metadata["bybit_latency_ms"], 200)
+        self.assertEqual(feature_batch_sizes, [1, 1])
 
 
 if __name__ == "__main__":

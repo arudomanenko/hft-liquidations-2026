@@ -9,9 +9,23 @@ from liquidation_task_tools.training.disk_dataset import (
     parse_column_description,
 )
 from liquidation_task_tools.training.models import CatBoostDiskRegressor
+from train_from_disk import (
+    DEFAULT_BORDER_COUNT,
+    DEFAULT_DEPTH,
+    DEFAULT_ITERATIONS,
+    DEFAULT_THREAD_COUNT,
+    DEFAULT_VALIDATION_SAMPLE_EVERY,
+)
 
 
 class TestDiskTraining(unittest.TestCase):
+    def test_training_defaults_are_strictly_lightweight(self):
+        self.assertEqual(DEFAULT_ITERATIONS, 64)
+        self.assertEqual(DEFAULT_DEPTH, 3)
+        self.assertEqual(DEFAULT_THREAD_COUNT, 1)
+        self.assertEqual(DEFAULT_BORDER_COUNT, 32)
+        self.assertEqual(DEFAULT_VALIDATION_SAMPLE_EVERY, 128)
+
     def test_pool_writer_is_atomic_and_weighted(self):
         with tempfile.TemporaryDirectory() as tmp:
             pool_dir = Path(tmp) / "pool"

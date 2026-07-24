@@ -48,15 +48,16 @@ from liquidation_task_tools.training.postprocess import (
     ranked_fraction_sums,
 )
 
-DEFAULT_EXPERIMENT = "final_v1"
+DEFAULT_EXPERIMENT = "final_lite_v2"
 DEFAULT_POOLS_ROOT = Path("artifacts/pools")
 DEFAULT_CHUNK_HOURS = 1
-DEFAULT_ITERATIONS = 800
-DEFAULT_DEPTH = 6
-DEFAULT_LEARNING_RATE = 0.035
-DEFAULT_L2_LEAF_REG = 10.0
-DEFAULT_THREAD_COUNT = 3
-DEFAULT_BORDER_COUNT = 64
+DEFAULT_VALIDATION_SAMPLE_EVERY = 128
+DEFAULT_ITERATIONS = 64
+DEFAULT_DEPTH = 3
+DEFAULT_LEARNING_RATE = 0.08
+DEFAULT_L2_LEAF_REG = 20.0
+DEFAULT_THREAD_COUNT = 1
+DEFAULT_BORDER_COUNT = 32
 DEFAULT_MAX_FILTER_FRACTION = 0.99
 DEFAULT_FRACTION_STEP = 0.005
 
@@ -81,6 +82,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--chunk-hours", type=int, default=DEFAULT_CHUNK_HOURS)
     parser.add_argument("--validation-start", default=VALIDATION_START)
     parser.add_argument("--validation-end", default=VALIDATION_END)
+    parser.add_argument(
+        "--validation-sample-every",
+        type=int,
+        default=DEFAULT_VALIDATION_SAMPLE_EVERY,
+        help=(
+            "Score one of every N validation trades before feature construction. "
+            "Use 1 for the exact full validation."
+        ),
+    )
     parser.add_argument("--iterations", type=int, default=DEFAULT_ITERATIONS)
     parser.add_argument("--depth", type=int, default=DEFAULT_DEPTH)
     parser.add_argument("--learning-rate", type=float, default=DEFAULT_LEARNING_RATE)
@@ -135,7 +145,7 @@ def model_params(args: argparse.Namespace) -> dict:
         "subsample": 0.8,
         "random_strength": 1.0,
         "allow_writing_files": False,
-        "verbose": 100,
+        "verbose": 16,
     }
 
 
@@ -168,6 +178,7 @@ def validate_model(
     validation_start_ts_sec: int,
     validation_end_ts_sec: int,
     chunk_sec: int,
+    validation_sample_every: int,
     fractions,
     run_dir: Path,
     instruments: Sequence[Instrument] = INSTRUMENTS,
@@ -218,9 +229,14 @@ def validate_model(
             trades_key=instrument.trades_key,
             bbo_key=instrument.bbo_key,
             horizon_sec=target_horizon_sec,
+            sample_every=validation_sample_every,
             on_chunk=progress,
         )
-        print(f"  eligible rows: {scores.size:,}; ranking...", flush=True)
+        print(
+            f"  sampled eligible rows: {scores.size:,} "
+            f"(1/{validation_sample_every}); ranking...",
+            flush=True,
+        )
         instrument_sums = ranked_fraction_sums(scores, pnl, weights, fractions)
         sums_by_instrument[instrument.name] = instrument_sums
         per_instrument_curves.append(
@@ -263,36 +279,12 @@ def _row_at_fraction(curve: pl.DataFrame, fraction: float) -> dict:
     return row.row(0, named=True)
 
 
-def _cross_validation_stem(
-    experiment: str,
-    target_horizon_sec: int,
-    instrument_name: str,
-    ranker_horizon_sec: int,
-) -> str:
-    short_name = instrument_name.removesuffix("usdt")
-    return (
-        f"{experiment}_{target_horizon_sec}s_{short_name}_"
-        f"ranker_{ranker_horizon_sec}s"
-    )
-
-
 def evaluate_final_policy(
     *,
-    models: dict[int, CatBoostDiskRegressor],
     experiment: str,
     run_dir: Path,
-    data_root: Path,
-    validation_start_ts_sec: int,
-    validation_end_ts_sec: int,
-    chunk_sec: int,
-    fractions,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """
-    Validate the selected instrument-specific policy and persist exact metrics.
-
-    Standard target/ranker pairs reuse the full per-instrument curves.  Any
-    cross-horizon pair is evaluated once and checkpointed as its own curve.
-    """
+    """Validate the selected per-target policy from saved sampled curves."""
     instruments_by_name = {instrument.name: instrument for instrument in INSTRUMENTS}
     standard_curves = {
         horizon_sec: pl.read_csv(
@@ -301,47 +293,6 @@ def evaluate_final_policy(
         )
         for horizon_sec in HORIZONS_SEC
     }
-    cross_curves: dict[tuple[int, str, int], pl.DataFrame] = {}
-
-    for target_horizon_sec, by_instrument in FINAL_POLICY.items():
-        for instrument_name, rule in by_instrument.items():
-            if rule.ranker_horizon_sec == target_horizon_sec:
-                continue
-            key = (
-                target_horizon_sec,
-                instrument_name,
-                rule.ranker_horizon_sec,
-            )
-            stem = _cross_validation_stem(
-                experiment,
-                target_horizon_sec,
-                instrument_name,
-                rule.ranker_horizon_sec,
-            )
-            curve_path = run_dir / f"{stem}_validation.csv"
-            if curve_path.is_file():
-                print(f"Reuse completed cross-horizon validation: {curve_path}")
-                curve = pl.read_csv(curve_path)
-            else:
-                curve, _ = validate_model(
-                    model=models[rule.ranker_horizon_sec],
-                    target_horizon_sec=target_horizon_sec,
-                    ranker_horizon_sec=rule.ranker_horizon_sec,
-                    experiment=(
-                        f"{experiment}:{instrument_name}:"
-                        f"target_{target_horizon_sec}s:"
-                        f"ranker_{rule.ranker_horizon_sec}s"
-                    ),
-                    data_root=data_root,
-                    validation_start_ts_sec=validation_start_ts_sec,
-                    validation_end_ts_sec=validation_end_ts_sec,
-                    chunk_sec=chunk_sec,
-                    fractions=fractions,
-                    run_dir=run_dir,
-                    instruments=(instruments_by_name[instrument_name],),
-                    output_stem=stem,
-                )
-            cross_curves[key] = curve
 
     segment_rows: list[dict] = []
     metric_columns = (
@@ -356,18 +307,14 @@ def evaluate_final_policy(
     for target_horizon_sec, by_instrument in FINAL_POLICY.items():
         for instrument_name, rule in by_instrument.items():
             instrument = instruments_by_name[instrument_name]
-            if rule.ranker_horizon_sec == target_horizon_sec:
-                curve = standard_curves[target_horizon_sec].filter(
-                    pl.col("instrument") == instrument.ticker
+            if rule.ranker_horizon_sec != target_horizon_sec:
+                raise ValueError(
+                    "final lightweight policy requires one dedicated ranker "
+                    f"per target: {instrument_name}/{target_horizon_sec}s"
                 )
-            else:
-                curve = cross_curves[
-                    (
-                        target_horizon_sec,
-                        instrument_name,
-                        rule.ranker_horizon_sec,
-                    )
-                ]
+            curve = standard_curves[target_horizon_sec].filter(
+                pl.col("instrument") == instrument.ticker
+            )
             source = _row_at_fraction(curve, rule.filter_fraction)
             record = {
                 "target_horizon_sec": target_horizon_sec,
@@ -573,23 +520,6 @@ def publish_submission_bundle(
             run_dir
             / f"{experiment}_{horizon_sec}s_validation_by_instrument.csv"
         )
-    for target_horizon_sec, by_instrument in FINAL_POLICY.items():
-        for instrument_name, rule in by_instrument.items():
-            if rule.ranker_horizon_sec == target_horizon_sec:
-                continue
-            stem = _cross_validation_stem(
-                experiment,
-                target_horizon_sec,
-                instrument_name,
-                rule.ranker_horizon_sec,
-            )
-            destination_name = (
-                f"validation_{target_horizon_sec}s_"
-                f"{instrument_name}_ranker_{rule.ranker_horizon_sec}s.csv"
-            )
-            copied_metrics[destination_name] = (
-                run_dir / f"{stem}_validation.csv"
-            )
     for destination_name, source in copied_metrics.items():
         destination = bundle_dir / destination_name
         if destination_name.startswith("validation_"):
@@ -643,6 +573,10 @@ def publish_submission_bundle(
             "window": horizon_metadata[str(HORIZONS_SEC[0])][
                 "validation_window"
             ],
+            "sample_every": horizon_metadata[str(HORIZONS_SEC[0])][
+                "validation_sample_every"
+            ],
+            "turnover_scaling": "inverse inclusion probability",
             "combined_metrics_file": "selected_policy_validation.csv",
             "segment_metrics_file": (
                 "selected_policy_validation_by_instrument.csv"
@@ -662,6 +596,8 @@ def main() -> None:
         raise ValueError("thread-count must be between 1 and 3")
     if args.chunk_hours <= 0:
         raise ValueError("chunk-hours must be positive")
+    if args.validation_sample_every <= 0:
+        raise ValueError("validation-sample-every must be positive")
 
     horizons = resolve_horizons(args.horizon)
     if args.publish_dir is not None:
@@ -683,18 +619,26 @@ def main() -> None:
         step=args.fraction_step,
     )
     params = model_params(args)
+    expected_validation_window = {
+        "start": format_utc(validation_start * 1_000_000),
+        "end": format_utc(validation_end * 1_000_000),
+    }
     print("Run directory:", run_dir)
     print("Horizons:", horizons)
     print("Model params:", params)
+    print(
+        "Validation sampling: "
+        f"1/{args.validation_sample_every} before feature construction"
+    )
 
     all_curves: list[pl.DataFrame] = []
     horizon_metadata: dict[str, dict] = {}
-    trained_models: dict[int, CatBoostDiskRegressor] = {}
     for horizon_sec in horizons:
         pool_dir = args.pools_root / f"{args.experiment}_{horizon_sec}s"
         pool_meta, specs = validate_pool_schema(pool_dir, horizon_sec)
         model_path = run_dir / f"{args.experiment}_{horizon_sec}s.cbm"
         metadata_path = run_dir / f"{args.experiment}_{horizon_sec}s.json"
+        previous_metadata = None
         if model_path.is_file():
             print(f"\nResume with existing model: {model_path}")
             if metadata_path.is_file():
@@ -720,8 +664,6 @@ def main() -> None:
             )
             model.save_model(model_path)
             print("Checkpointed model:", model_path)
-        trained_models[horizon_sec] = model
-
         fi_csv, fi_plot = save_feature_importance(
             model,
             specs,
@@ -740,6 +682,23 @@ def main() -> None:
                 / f"{args.experiment}_{horizon_sec}s_validation_by_instrument.csv"
             )
             if validation_path.is_file() and by_instrument_path.is_file():
+                if previous_metadata is None:
+                    raise ValueError(
+                        "cannot verify existing validation artifacts without "
+                        f"metadata: {metadata_path}"
+                    )
+                previous_sample_every = previous_metadata.get(
+                    "validation_sample_every"
+                )
+                previous_window = previous_metadata.get("validation_window")
+                if (
+                    previous_sample_every != args.validation_sample_every
+                    or previous_window != expected_validation_window
+                ):
+                    raise ValueError(
+                        f"existing {horizon_sec}s validation configuration "
+                        "differs from this invocation; use a new run-dir"
+                    )
                 print(f"Reuse completed validation: {validation_path}")
                 curve = pl.read_csv(validation_path)
             else:
@@ -752,6 +711,7 @@ def main() -> None:
                     validation_start_ts_sec=validation_start,
                     validation_end_ts_sec=validation_end,
                     chunk_sec=args.chunk_hours * 3600,
+                    validation_sample_every=args.validation_sample_every,
                     fractions=fractions,
                     run_dir=run_dir,
                     output_stem=f"{args.experiment}_{horizon_sec}s",
@@ -773,10 +733,8 @@ def main() -> None:
             "model_params": params,
             "feature_importance_csv": str(fi_csv),
             "feature_importance_plot": str(fi_plot),
-            "validation_window": {
-                "start": format_utc(validation_start * 1_000_000),
-                "end": format_utc(validation_end * 1_000_000),
-            },
+            "validation_window": expected_validation_window,
+            "validation_sample_every": args.validation_sample_every,
             "best_validation_row": best,
         }
         metadata_path.write_text(
@@ -801,14 +759,8 @@ def main() -> None:
     selected_segments = None
     if set(horizons) == set(HORIZONS_SEC) and not args.skip_validation:
         selected_combined, selected_segments = evaluate_final_policy(
-            models=trained_models,
             experiment=args.experiment,
             run_dir=run_dir,
-            data_root=data_root,
-            validation_start_ts_sec=validation_start,
-            validation_end_ts_sec=validation_end,
-            chunk_sec=args.chunk_hours * 3600,
-            fractions=fractions,
         )
         print("\nSelected robust policy:")
         print(selected_combined)

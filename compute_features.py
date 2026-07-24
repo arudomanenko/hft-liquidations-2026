@@ -27,10 +27,10 @@ from liquidation_task_tools.training.experiment import (
 )
 from liquidation_task_tools.training.model_pipeline import RegressionPipeline
 
-DEFAULT_EXPERIMENT = "final_v1"
+DEFAULT_EXPERIMENT = "final_lite_v2"
 DEFAULT_POOLS_ROOT = Path("artifacts/pools")
 DEFAULT_CHUNK_HOURS = 1
-DEFAULT_SAMPLE_EVERY = 128
+DEFAULT_SAMPLE_EVERY = 1024
 
 
 def parse_args() -> argparse.Namespace:
@@ -75,7 +75,29 @@ def materialize_horizon(
         raise ValueError("sample_every must be positive")
     pool_dir = pools_root / f"{experiment}_{horizon_sec}s"
     meta_path = pool_dir / "meta.json"
+    reference_specs = build_feature_specs(horizon_sec)
+    names = feature_names(reference_specs)
     if meta_path.is_file() and (pool_dir / "train.csv").is_file():
+        existing = json.loads(meta_path.read_text())
+        expected = {
+            "experiment": experiment,
+            "horizon_sec": horizon_sec,
+            "sample_every": sample_every,
+            "chunk_sec": chunk_sec,
+            "feature_schema_sha256": schema_fingerprint(names),
+            "train_window": {
+                "start": format_utc(train_start_ts_sec * 1_000_000),
+                "end": format_utc(train_end_ts_sec * 1_000_000),
+            },
+        }
+        mismatched = [
+            key for key, value in expected.items() if existing.get(key) != value
+        ]
+        if mismatched:
+            raise ValueError(
+                f"completed pool configuration differs for {pool_dir}: "
+                + ", ".join(mismatched)
+            )
         print(f"Skip completed pool: {pool_dir}")
         return pool_dir
     if pool_dir.exists() and any(pool_dir.iterdir()):
@@ -83,8 +105,6 @@ def materialize_horizon(
             f"incomplete/non-empty pool exists: {pool_dir}; inspect it before retrying"
         )
 
-    reference_specs = build_feature_specs(horizon_sec)
-    names = feature_names(reference_specs)
     per_instrument: dict[str, dict[str, int]] = {}
     total_valid_rows = 0
 
@@ -111,17 +131,16 @@ def materialize_horizon(
             )
             if feature_names(specs) != names:
                 raise ValueError("instrument feature schemas differ")
+            target_builder = build_regression_target_builder(
+                horizon_sec,
+                trades_key=instrument.trades_key,
+                bbo_key=instrument.bbo_key,
+            )
             pipeline = RegressionPipeline(
                 model=None,
                 feature_specs=specs,
-                target_builder=build_regression_target_builder(
-                    horizon_sec,
-                    trades_key=instrument.trades_key,
-                    bbo_key=instrument.bbo_key,
-                ),
-                sample_weight_builder=lambda chunk, key=instrument.trades_key: (
-                    build_sample_weights(chunk, trades_key=key)
-                ),
+                target_builder=None,
+                sample_weight_builder=None,
             )
 
             valid_offset = 0
@@ -130,13 +149,32 @@ def materialize_horizon(
             loader.reset()
             try:
                 for chunk_idx, chunk in enumerate(loader, start=1):
-                    raw_rows += chunk[instrument.trades_key].height
-                    X, y, weights = pipeline.build_training_batch(chunk)
-                    row_ids = np.arange(y.size, dtype=np.int64) + valid_offset
-                    selected = row_ids % sample_every == 0
-                    valid_offset += y.size
-                    if np.any(selected):
-                        writer.append(X[selected], y[selected], weights[selected])
+                    trades = chunk[instrument.trades_key]
+                    raw_rows += trades.height
+                    y = np.asarray(target_builder(chunk), dtype=np.float32)
+                    weights = build_sample_weights(
+                        chunk,
+                        trades_key=instrument.trades_key,
+                    )
+                    valid_positions = np.flatnonzero(
+                        np.isfinite(y) & np.isfinite(weights) & (weights > 0)
+                    )
+                    sample_start = (-valid_offset) % sample_every
+                    sampled_positions = valid_positions[
+                        sample_start::sample_every
+                    ]
+                    valid_offset += valid_positions.size
+                    if sampled_positions.size:
+                        sampled_chunk = dict(chunk)
+                        sampled_chunk[instrument.trades_key] = trades[
+                            sampled_positions
+                        ]
+                        X = pipeline.compute_feature_matrix(sampled_chunk)
+                        writer.append(
+                            X,
+                            y[sampled_positions],
+                            weights[sampled_positions],
+                        )
                     if chunk_idx % 24 == 0:
                         day = chunk_idx // 24
                         print(

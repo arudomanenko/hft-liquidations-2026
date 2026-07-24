@@ -1,205 +1,191 @@
-# Результаты и проверка качества
+# Результаты и проверка lightweight-решения
 
 ## 1. Протокол оценки
 
-Все приведённые итоговые метрики рассчитаны на полном публичном validation
-интервале `[2026-02-01 00:00:00, 2026-03-01 00:00:00)` UTC.
+Train window полностью соответствует ТЗ:
+`[2025-12-01 00:00:00, 2026-02-01 00:00:00)` UTC. Validation покрывает весь
+публичный февраль:
+`[2026-02-01 00:00:00, 2026-03-01 00:00:00)` UTC.
 
-Оценка не использует sampled validation:
+После падений тяжёлой итерации месячная validation намеренно переведена на
+детерминированную systematic sample `1/128` до построения фичей и inference:
 
-| Horizon | BTC eligible rows | ETH eligible rows | Всего |
+| Horizon | BTC sampled rows | ETH sampled rows | Всего |
 |---:|---:|---:|---:|
-| 30s | 190,512,160 | 316,896,841 | 507,409,001 |
-| 120s | 190,510,074 | 316,891,654 | 507,401,728 |
-| 300s | 190,505,062 | 316,883,547 | 507,388,609 |
+| 30s | 1,488,377 | 2,475,757 | 3,964,134 |
+| 120s | 1,488,360 | 2,475,717 | 3,964,077 |
+| 300s | 1,488,321 | 2,475,655 | 3,963,976 |
 
-Для каждого `instrument × ranker × target` сохранены predictions, maker PnL и
-clipped weights только валидных строк. Верхний хвост prediction фильтруется по
-сетке `0%, 0.5%, …, 99%`. Все averages и turnover повторно агрегируются из
-взвешенных сумм, а не как среднее инструментальных метрик.
+BBO и liquidation context не прореживаются. Вес каждой выбранной строки
+умножается на 128, поэтому weighted PnL ratios считаются на sample, а turnover
+масштабируется inverse inclusion probability. Значения ниже — статистические
+оценки полного февраля, а не заявление о побитовом full-row evaluation. Для
+дорогой точной проверки остаётся флаг `--validation-sample-every 1`.
 
 ## 2. Выбранный результат
 
-Выбранная политика намеренно находится около середины целевого диапазона,
-вместо максимизации последней точки validation curve.
+Политика выбиралась около середины требуемого диапазона, а не в максимуме
+validation tail:
 
-| Horizon | Score, bps | PnL all, bps | PnL kept, bps | PnL filtered, bps | Kept turnover/day | Constraint reserve |
+| Horizon | Score, bps | PnL all, bps | PnL kept, bps | PnL filtered, bps | Kept turnover/day | Запас к constraint |
 |---:|---:|---:|---:|---:|---:|---:|
-| 30s | **2.594195** | -0.046409 | 2.547786 | -0.244874 | $1,930,791,387 | 3,862× |
-| 120s | **2.560983** | -0.032564 | 2.528418 | -0.585495 | $4,824,246,880 | 9,648× |
-| 300s | **2.507252** | 0.024612 | 2.531864 | -0.307225 | $3,175,410,294 | 6,351× |
+| 30s | **2.545710** | -0.046598 | 2.499112 | -0.343123 | $2,834,638,999 | 5,669× |
+| 120s | **2.552450** | 0.003508 | 2.555958 | -0.445649 | $4,065,680,437 | 8,131× |
+| 300s | **2.603467** | 0.042577 | 2.646043 | -0.687728 | $5,951,749,058 | 11,903× |
 
-`Constraint reserve` — отношение к требуемым $500,000/day. Точные
-машиночитаемые значения:
+Constraint `KeptTurnoverPerDay >= $500,000` выполнен с большим запасом.
+Машиночитаемые значения находятся в:
 
 - `artifacts/final/selected_policy_validation.csv`;
 - `artifacts/final/manifest.json`.
 
 ## 3. Робастность по инструментам
 
-Главный критерий выбора — не только агрегатные 2–3 bps, но и попадание каждого
-отдельного BTC/ETH-сегмента в тот же диапазон:
+Каждый BTC/ETH-сегмент отдельно остаётся в диапазоне 2–3 bps:
 
 | Target | Instrument | Ranker | Filter | Score, bps | PnL all | PnL kept | PnL filtered | Kept turnover/day |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 30s | BTC | 30s | 97.5% | **2.529000** | -0.187706 | 2.341294 | -0.298523 | $615,159,601 |
-| 30s | ETH | 30s | 93.5% | **2.525298** | 0.119039 | 2.644337 | -0.177621 | $1,315,631,786 |
-| 120s | BTC | 120s | 96.0% | **2.445632** | -0.174254 | 2.271378 | -0.327192 | $862,450,696 |
-| 120s | ETH | 120s | 75.0% | **2.451028** | 0.133346 | 2.584374 | -1.002007 | $3,961,796,184 |
-| 300s | BTC | 30s | 94.0% | **2.478554** | -0.155563 | 2.322991 | -0.416399 | $1,395,261,125 |
-| 300s | ETH | 300s | 88.5% | **2.459991** | 0.235586 | 2.695577 | -0.172378 | $1,780,149,169 |
+| 30s | BTC | 30s | 97.0% | **2.537981** | -0.152190 | 2.385791 | -0.297415 | $795,162,508 |
+| 30s | ETH | 30s | 89.5% | **2.465578** | 0.077716 | 2.543294 | -0.403967 | $2,039,476,492 |
+| 120s | BTC | 120s | 94.0% | **2.482709** | -0.107995 | 2.374714 | -0.376417 | $1,433,403,944 |
+| 120s | ETH | 120s | 86.0% | **2.519872** | 0.134782 | 2.654654 | -0.538868 | $2,632,276,492 |
+| 300s | BTC | 300s | 92.0% | **2.513324** | -0.159948 | 2.353376 | -0.473275 | $1,628,425,205 |
+| 300s | ETH | 300s | 71.5% | **2.475275** | 0.281004 | 2.756279 | -1.031219 | $4,323,323,853 |
 
-Полный CSV:
-`artifacts/final/selected_policy_validation_by_instrument.csv`.
+В отличие от тяжёлой v1, dedicated tiny 300s-ranker достаточно хорошо работает
+и на BTC. Поэтому cross-horizon route удалён: target 30/120/300 использует
+ranker 30/120/300 соответственно.
 
-## 4. Почему не выбран абсолютный максимум
+## 4. Почему не выбран максимум
 
-Если просто взять точку 99% отдельно обученной модели на каждом горизонте,
-агрегат выглядит намного выше:
+При 99% фильтрации sampled aggregate curve даёт:
 
-| Horizon | Filter | Aggregate Score, bps | Kept turnover/day |
-|---:|---:|---:|---:|
-| 30s | 99% | 4.953680 | $500,816,636 |
-| 120s | 99% | 19.224723 | $426,086,316 |
-| 300s | 99% | 9.071071 | $409,629,035 |
-
-Constraint всё ещё выполнен, но инструментальный разрез показывает сильную
-неустойчивость:
-
-| Horizon | BTC Score at 99% | ETH Score at 99% |
+| Horizon | Score, bps | Kept turnover/day |
 |---:|---:|---:|
-| 30s | 4.399777 | 5.504253 |
-| 120s | 8.533068 | 30.878799 |
-| 300s | **-0.116220** | 18.442492 |
+| 30s | 5.794516 | $543,101,988 |
+| 120s | 15.064070 | $521,618,563 |
+| 300s | 17.835848 | $495,875,993 |
 
-Особенно опасна агрегатная 300s-точка: положительный итог целиком создаёт ETH,
-тогда как BTC отрицателен. Поэтому 99% curve сохранена как диагностический
-артефакт, но не используется submission policy.
+Это гораздо выше целевых 2–3 bps, но такая крайняя точка сильнее зависит от
+тонкого хвоста, sampling noise и смены режима. Финальная политика оставляет
+больше turnover и требует, чтобы оба инструмента отдельно находились около
+2.5 bps.
 
-## 5. Cross-horizon проверка BTC/300s
+## 5. Train pool statistics
 
-Dedicated 300s ranker на BTC почти не ранжировал 300s adverse selection:
+До sampling target/validity проверяются на полном train-потоке. Фичи строятся
+только для каждой 1024-й валидной строки:
 
-| Ranker | Target | Filter | Score, bps | Kept turnover/day |
+| Horizon | Valid rows total | Sampled 1/1024 | CSV | Quantized |
 |---:|---:|---:|---:|---:|
-| 300s | BTC/300s | 63.0% — его лучший grid point | 0.024516 | $6,117,303,323 |
-| 300s | BTC/300s | 94.0% | -0.716332 | $1,118,325,012 |
-| 30s | BTC/300s | 93.0% | 2.103891 | $1,625,530,296 |
-| 30s | BTC/300s | **94.0%** | **2.478554** | **$1,395,261,125** |
-| 30s | BTC/300s | 95.0% | 2.930926 | $1,172,261,567 |
+| 30s | 600,361,136 | 586,291 | 67.82 MiB | 13.42 MiB |
+| 120s | 600,345,653 | 586,276 | 74.97 MiB | 13.42 MiB |
+| 300s | 600,302,741 | 586,234 | 80.73 MiB | 13.42 MiB |
 
-30s ranker был обучен только на декабре–январе с 30s target. Во время этой
-проверки модель не дообучалась: её predictions сравнивались с 300s markout на
-точно тех же 190,505,062 BTC-строках. Результат означает, что короткий
-liquidation/BBO impulse лучше переносится на длинный BTC adverse-selection
-хвост, чем dedicated long-horizon regressor.
+Для сравнения, v1 хранила примерно 4.69 млн строк на горизонт, CSV размером
+543–646 MiB и quantized pool около 108 MiB. Новый train dataset меньше примерно
+в восемь раз.
 
-Полная cross curve публикуется как
-`artifacts/final/validation_300s_btcusdt_ranker_30s.csv`.
+30s pool этой итерации построен из raw parquet новым code path. Полученный CSV
+побайтово совпал с выбором каждой восьмой строки старого корректного pool
+`1/128`, то есть с systematic sample `1/1024`. После этой проверки 120/300 pools
+были получены тем же детерминированным thinning без ещё двух тяжёлых проходов
+raw parquet. Их metadata честно содержит `derived_from_pool` и
+`deterministic_thinning_factor`.
 
-## 6. Train pool statistics
+## 6. Размер и стоимость моделей
 
-Перед sampling полностью обработано около 600 млн валидных train-строк на
-горизонт:
+Все три модели используют:
 
-| Horizon | BTC valid | ETH valid | Valid total | Sampled 1/128 | CSV size | Quantized size |
-|---:|---:|---:|---:|---:|---:|---:|
-| 30s | 211,386,657 | 388,974,479 | 600,361,136 | 4,690,323 | 543 MiB | 108 MiB |
-| 120s | 211,380,825 | 388,964,828 | 600,345,653 | 4,690,201 | 600 MiB | 108 MiB |
-| 300s | 211,361,585 | 388,941,156 | 600,302,741 | 4,689,866 | 646 MiB | 108 MiB |
+```text
+iterations     64
+depth          3
+learning_rate  0.08
+l2_leaf_reg    20
+border_count   32
+thread_count   1
+subsample      0.8
+seed           42
+```
 
-Разница valid rows объясняется только terminal markout: чем длиннее горизонт,
-тем больше сделок в конце окна не имеет доступного `t+τ` BBO.
-
-Sampled row count соответствует отдельному systematic sampling каждого
-инструмента. Полный исходный поток используется для rolling features до
-sampling; история не прореживается до расчёта фичей.
-
-Точные исходные metadata опубликованы в
-`artifacts/final/pool_metadata_{30,120,300}s.json`.
-
-## 7. Параметры и размер моделей
-
-Все три модели имеют одинаковую конфигурацию: 800 trees, depth 6,
-learning rate 0.035, L2 10, Bernoulli subsample 0.8, 64 borders, seed 42 и не
-более трёх CPU threads.
-
-| Ranker | CBM size | Train wall time из CatBoost log |
+| Ranker | CBM size | CatBoost fit time |
 |---:|---:|---:|
-| 30s | 883,680 bytes | 1m 55s |
-| 120s | 884,400 bytes | 1m 58s |
-| 300s | 884,200 bytes | 2m 01s |
+| 30s | 19,808 bytes | 5.62s |
+| 120s | 19,888 bytes | 4.99s |
+| 300s | 19,888 bytes | 5.08s |
 
-Quantization выполнялась отдельно и кешируется. Модели checkpointed до
-validation. Полный стандартный февральский evaluation всех шести
-instrument/horizon сегментов завершился без OOM; проходы выполнялись строго
-последовательно.
+Контрольный вызов, включающий quantization/reuse, обучение трёх моделей,
+importance и запись metadata, завершился за 27.05s. Пик RSS — 652,320 KiB
+(637 MiB), swap — 0.
 
-## 8. Feature importance
+Сравнение с v1:
 
-Значения ниже — CatBoost `PredictionValuesChange`, в процентах; каждая колонка
-модели суммируется примерно до 100. Это диагностическая importance, а не
-доказательство причинности.
+- model files стали примерно в 44 раза меньше;
+- число потенциальных leaf values уменьшилось со
+  `800 × 2^6 = 51,200` до `64 × 2^3 = 512`, то есть в 100 раз;
+- CPU threads уменьшены с трёх до одного;
+- все модели checkpointed до месячной validation.
 
-| Feature family | 30s | 120s | 300s |
+Старая публикация не потеряна: локальная копия находится в
+`artifacts/regression/final_v1_published_backup_2026-07-25`, а исходные файлы
+также восстановимы из commit `96c0a11`.
+
+## 7. Профиль памяти и устойчивость
+
+Измерения сделаны через `/usr/bin/time -v` на машине с 62 GiB RAM и 2 GiB swap:
+
+| Этап | Wall time | Max RSS | Swap |
 |---|---:|---:|---:|
-| instrument id | 3.091 | 2.293 | 1.636 |
-| trade side | 5.114 | 5.686 | 4.020 |
-| Binance long liquidation strength | 7.326 | 6.114 | 8.925 |
-| Binance long liquidation imbalance | 8.956 | 10.387 | 11.938 |
-| Binance fast liquidation strength | 7.089 | 4.244 | 5.293 |
-| Binance long total notional | 8.452 | 8.155 | 5.495 |
-| Binance long liquidation count | **13.814** | 11.697 | **12.146** |
-| Bybit fast liquidation strength | 9.064 | 9.752 | 8.650 |
-| Bybit fast liquidation imbalance | 6.082 | 7.111 | 4.150 |
-| Bybit long total notional | 11.178 | 6.549 | 9.996 |
-| Bybit fast recency | 3.944 | 4.054 | 4.024 |
-| trade-side queue imbalance | 1.138 | 0.528 | 0.412 |
-| trade-side normalized OFI | 1.884 | 2.319 | 2.687 |
-| trade-side fast mid delta | 5.215 | 2.693 | 3.218 |
-| trade-side long mid delta | 3.556 | 3.004 | 7.741 |
-| causal realized volatility | 4.098 | **15.414** | 9.670 |
+| raw 30s pool, полный train interval | 19m 38s | 7,272,056 KiB | 0 |
+| train всех трёх ranker | 27.05s | 652,320 KiB | 0 |
+| 30s, полный февральский интервал | 5m 59s | 7,523,048 KiB | 0 |
+| 120s, полный февральский интервал | 6m 18s | 7,528,580 KiB | 0 |
+| 300s, полный февральский интервал | 6m 12s | 7,478,624 KiB | 0 |
 
-Наблюдения:
+Validation RSS определяется самым плотным часовым ETH parquet/BBO chunk, а не
+числом уже обработанных дней. Между днями память не накапливалась. Месячные
+score/PnL/weight arrays содержали максимум 2.48 млн строк одного инструмента
+вместо 316.9 млн.
 
-- liquidation count/imbalance устойчиво входят в верхнюю группу;
-- Bybit после честного +200ms delay остаётся существенным источником сигнала;
-- 120s модель особенно зависит от volatility regime;
-- длинный mid delta становится заметно важнее на 300s;
-- queue imbalance — стабильно последняя, но ненулевая и почти бесплатная по
-  вычислению;
-- importance распределена между источниками, модель не свелась к одному
-  leakage-подобному признаку.
+## 8. Feature importance tiny-моделей
 
-Исходные CSV лежат в
-`artifacts/final/feature_importance_{30,120,300}s.csv`.
+Три наиболее важные колонки по CatBoost `PredictionValuesChange`:
+
+| Horizon | #1 | #2 | #3 |
+|---:|---|---|---|
+| 30s | Binance liquidation count 27.60% | Binance long strength 9.52% | Bybit recency 9.03% |
+| 120s | long BBO mid delta 18.72% | Bybit strength 13.18% | Bybit recency 11.92% |
+| 300s | Bybit strength 21.44% | fast BBO mid delta 11.59% | realized volatility 9.96% |
+
+Полные 16-строчные таблицы опубликованы в
+`artifacts/final/feature_importance_{30,120,300}s.csv`. Bybit остаётся важным
+после обязательного causal shift `+200 ms`; модели не свелись к одному
+инструментальному id или одному источнику.
 
 ## 9. Проверки корректности
 
-### Unit/functional
+`python3 -m unittest discover -v` запускает 27 тестов, включая:
 
-`python3 -m unittest discover -v`:
-
-- 23 теста;
-- formula, forward-fill, rebate и clipped weights;
-- semantics `1=filter`, `0=keep`;
-- invalid terminal target;
-- точная Bybit граница +200ms;
-- BBO causality и отсутствие cross-row volatility floor;
+- maker PnL, forward-fill, rebate и clipped weights;
+- семантику маски `1=filter`, `0=keep`;
+- terminal markout validity;
+- точную границу Bybit `+200 ms`;
+- BBO causality;
 - parquet sorting;
-- atomic weighted pool;
-- quantized pool resume;
-- deterministic sampling;
-- одинаковый prediction feature path;
+- atomic weighted pool и quantized resume;
+- стабильный train sampling;
+- sampling validation до вызова model prediction;
+- inverse-probability scaling weight;
+- общий train/inference feature path;
 - aggressive worst-first postprocessing;
 - submission alignment и binary dtype.
 
-`compileall` также проходит.
+`compileall` и `git diff --check` также проходят.
 
-### Реальный submission smoke
+## 10. Реальный submission smoke
 
-Публичный API был вызван через опубликованный manifest и настоящие parquet за
-один час 2026-02-03:
+Опубликованный manifest и новые CBM вызваны на реальных parquet за час
+2026-02-03:
 
 ```text
 trades        559,888
@@ -212,19 +198,18 @@ Bybit liq          73
 
 | Horizon | BTC filtered/kept | ETH filtered/kept |
 |---:|---:|---:|
-| 30s | 97.5003% / 2.4997% | 93.5000% / 6.5000% |
-| 120s | 96.0001% / 3.9999% | 75.0001% / 24.9999% |
-| 300s | 94.0001% / 5.9999% | 88.5001% / 11.4999% |
+| 30s | 97.000050% / 2.999950% | 89.500111% / 10.499889% |
+| 120s | 94.000101% / 5.999899% | 86.000236% / 13.999764% |
+| 300s | 92.000134% / 7.999866% | 71.500190% / 28.499810% |
 
-Все три результата имели длину 559,888, dtype `np.int8` и множество значений
-`{0,1}`. Небольшое отличие от десятичной доли — неизбежное целочисленное
-округление количества строк.
+Все три результата имеют длину 559,888, dtype `np.int8` и значения `{0,1}`.
+Smoke завершился за 8.88s с пиком RSS 523,336 KiB.
 
-## 10. Что эти цифры не утверждают
+## 11. Что эти цифры не утверждают
 
-- Это public validation, не hidden-test результат.
-- Высокие 99% tail scores не заявлены как ожидаемая hidden performance; именно
-  поэтому они не выбраны.
-- Feature importance не является причинным эффектом.
-- Не выполнялся полный combinatorial/leave-one-out sweep всех 16 колонок:
-  выполнены code/causality ablation старых семейств и итоговый importance audit.
+- Это public validation, а не hidden-test result.
+- Validation использует 1/128 sample; последние знаки метрик не являются
+  точностью full-row evaluation.
+- Высокие 99% tail scores не заявлены как ожидаемая hidden performance.
+- Feature importance не доказывает причинность.
+- Полный combinatorial/leave-one-out sweep 16 колонок не выполнялся.

@@ -17,23 +17,22 @@ class SegmentPolicy:
         return round(1.0 - self.filter_fraction, 12)
 
 
-# The policy deliberately targets the stable 2--3 bps region on every individual
-# BTC/ETH segment instead of maximizing the aggregate February score.  The
-# 30-second ranker is reused for BTC/300s because the dedicated 300-second model
-# did not generalize on that segment, while the shorter adverse-selection signal
-# did.
+# The policy deliberately targets the stable middle of the 2--3 bps region on
+# every individual BTC/ETH segment instead of maximizing the aggregate
+# validation tail.  Each target uses its own tiny ranker, which avoids both
+# cross-horizon coupling and an extra validation pass.
 FINAL_POLICY: dict[int, dict[str, SegmentPolicy]] = {
     30: {
-        "btcusdt": SegmentPolicy(ranker_horizon_sec=30, filter_fraction=0.975),
-        "ethusdt": SegmentPolicy(ranker_horizon_sec=30, filter_fraction=0.935),
+        "btcusdt": SegmentPolicy(ranker_horizon_sec=30, filter_fraction=0.970),
+        "ethusdt": SegmentPolicy(ranker_horizon_sec=30, filter_fraction=0.895),
     },
     120: {
-        "btcusdt": SegmentPolicy(ranker_horizon_sec=120, filter_fraction=0.960),
-        "ethusdt": SegmentPolicy(ranker_horizon_sec=120, filter_fraction=0.750),
+        "btcusdt": SegmentPolicy(ranker_horizon_sec=120, filter_fraction=0.940),
+        "ethusdt": SegmentPolicy(ranker_horizon_sec=120, filter_fraction=0.860),
     },
     300: {
-        "btcusdt": SegmentPolicy(ranker_horizon_sec=30, filter_fraction=0.940),
-        "ethusdt": SegmentPolicy(ranker_horizon_sec=300, filter_fraction=0.885),
+        "btcusdt": SegmentPolicy(ranker_horizon_sec=300, filter_fraction=0.920),
+        "ethusdt": SegmentPolicy(ranker_horizon_sec=300, filter_fraction=0.715),
     },
 }
 
@@ -51,6 +50,11 @@ def validate_final_policy() -> None:
             if rule.ranker_horizon_sec not in HORIZONS_SEC:
                 raise ValueError(
                     f"unsupported ranker for {instrument_name}/{target_horizon_sec}s"
+                )
+            if rule.ranker_horizon_sec != target_horizon_sec:
+                raise ValueError(
+                    "lightweight policy requires a dedicated ranker for "
+                    f"{instrument_name}/{target_horizon_sec}s"
                 )
             if not 0.0 <= rule.filter_fraction < 1.0:
                 raise ValueError(

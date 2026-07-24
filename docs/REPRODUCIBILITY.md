@@ -63,7 +63,7 @@ python3 -m compileall -q \
   tests
 ```
 
-Ожидаемый unit-test итог финальной версии: `Ran 23 tests ... OK`.
+Ожидаемый unit-test итог финальной версии: `Ran 27 tests ... OK`.
 
 Полезно проверить доступное место:
 
@@ -72,7 +72,7 @@ du -sh liquidation_task/data
 df -h .
 ```
 
-Финальные sampled CSV + quantized pools занимали примерно 2.1 GiB суммарно.
+Финальные sampled CSV + quantized pools занимают примерно 285 MiB суммарно.
 Raw parquet и временная память сюда не входят.
 
 ## 4. Материализация pool
@@ -83,18 +83,18 @@ Raw parquet и временная память сюда не входят.
 mkdir -p artifacts/logs
 
 python3 compute_features.py 2>&1 \
-  | tee artifacts/logs/final_v1_compute_features.log
+  | tee artifacts/logs/final_lite_v2_compute_features.log
 ```
 
 Default параметры:
 
 ```text
-experiment    final_v1
+experiment    final_lite_v2
 horizons      30, 120, 300
 train start   2025-12-01
 train end     2026-02-01 (exclusive)
 chunk         1 hour
-sample_every  128
+sample_every  1024
 pools root    artifacts/pools
 ```
 
@@ -113,7 +113,7 @@ python3 compute_features.py --horizon 300
 
 ### 4.3. Состав pool
 
-Для `artifacts/pools/final_v1_30s/`:
+Для `artifacts/pools/final_lite_v2_30s/`:
 
 ```text
 train.csv          completed weighted pool
@@ -134,8 +134,8 @@ meta.json          schema, counts, dates, sampling, delay, fingerprint
 Безопасное восстановление — сначала сохранить incomplete directory:
 
 ```bash
-mv artifacts/pools/final_v1_120s \
-  artifacts/pools/final_v1_120s_incomplete_20260724
+mv artifacts/pools/final_lite_v2_120s \
+  artifacts/pools/final_lite_v2_120s_incomplete_20260725
 
 python3 compute_features.py --horizon 120
 ```
@@ -150,13 +150,28 @@ python3 compute_features.py --horizon 120
 
 ```bash
 python3 train_from_disk.py \
-  --run-dir artifacts/regression/final_v1_reproduction \
+  --run-dir artifacts/regression/final_lite_v2_reproduction \
   --publish-dir artifacts/final 2>&1 \
-  | tee artifacts/logs/final_v1_train_and_validation.log
+  | tee artifacts/logs/final_lite_v2_train_and_validation.log
 ```
 
 `--publish-dir` разрешён только при всех трёх горизонтах и включённой
 validation.
+
+Lightweight-дефолты:
+
+```text
+validation sample  1/128 до feature construction
+iterations         64
+depth              3
+learning rate      0.08
+L2                 20
+borders            32
+threads            1
+```
+
+Для точного, но существенно более дорогого full-row evaluation передайте
+`--validation-sample-every 1`.
 
 ### 5.2. Отдельное обучение горизонтов
 
@@ -165,17 +180,17 @@ validation.
 ```bash
 python3 train_from_disk.py \
   --horizon 30 \
-  --run-dir artifacts/regression/final_v1_reproduction \
+  --run-dir artifacts/regression/final_lite_v2_reproduction \
   --skip-validation
 
 python3 train_from_disk.py \
   --horizon 120 \
-  --run-dir artifacts/regression/final_v1_reproduction \
+  --run-dir artifacts/regression/final_lite_v2_reproduction \
   --skip-validation
 
 python3 train_from_disk.py \
   --horizon 300 \
-  --run-dir artifacts/regression/final_v1_reproduction \
+  --run-dir artifacts/regression/final_lite_v2_reproduction \
   --skip-validation
 ```
 
@@ -183,7 +198,7 @@ python3 train_from_disk.py \
 
 ```bash
 python3 train_from_disk.py \
-  --run-dir artifacts/regression/final_v1_reproduction \
+  --run-dir artifacts/regression/final_lite_v2_reproduction \
   --publish-dir artifacts/final
 ```
 
@@ -200,7 +215,7 @@ python3 train_from_disk.py \
 3. обучение;
 4. немедленное сохранение `.cbm`;
 5. feature importance CSV/PNG;
-6. sequential full validation BTC, затем ETH;
+6. sequential monthly validation BTC, затем ETH, с sampling 1/128 до фичей;
 7. сохранение combined и per-instrument curves;
 8. JSON metadata.
 
@@ -208,7 +223,6 @@ python3 train_from_disk.py \
 
 - существующая CBM загружается;
 - существующая пара validation CSV переиспользуется;
-- cross-horizon curve переиспользуется;
 - policy metrics и manifest пересобираются быстро.
 
 ## 6. Выбор финальной политики
@@ -217,22 +231,21 @@ python3 train_from_disk.py \
 truth для route и row fractions:
 
 ```text
-30s:  BTC ranker30 filter97.5%; ETH ranker30 filter93.5%
-120s: BTC ranker120 filter96%;  ETH ranker120 filter75%
-300s: BTC ranker30 filter94%;   ETH ranker300 filter88.5%
+30s:  BTC ranker30 filter97.0%;  ETH ranker30 filter89.5%
+120s: BTC ranker120 filter94.0%; ETH ranker120 filter86.0%
+300s: BTC ranker300 filter92.0%; ETH ranker300 filter71.5%
 ```
 
 `train_from_disk.py` проверяет:
 
-- наличие exact grid row;
+- наличие строки нужной fraction в сохранённой grid;
 - individual score каждого сегмента в диапазоне 2–3 bps;
 - individual turnover constraint;
 - combined score каждого горизонта в диапазоне 2–3 bps;
 - combined turnover constraint.
 
-Если cross-horizon curve для BTC/300s отсутствует, скрипт автоматически
-проведёт дополнительный полный BTC validation pass с 30s ranker и 300s target.
-Результат checkpointed и повторно не считается.
+Каждый target использует свой ranker, поэтому дополнительных cross-horizon
+проходов нет.
 
 ## 7. Публикуемый bundle
 
@@ -261,7 +274,6 @@ validation_300s.csv
 validation_30s_by_instrument.csv
 validation_120s_by_instrument.csv
 validation_300s_by_instrument.csv
-validation_300s_btcusdt_ranker_30s.csv
 ```
 
 Manifest format version 2 содержит:
@@ -346,22 +358,26 @@ liq_binance / liq_bybit:
 - Один час одного инструмента находится в памяти.
 - Rolling source context ограничен 301 секундами.
 - Все intermediate feature columns — float32 на выходе.
-- Только 1/128 валидных train rows записывается на диск.
+- Exact target/validity считается на trade rows чанка.
+- Только 1/1024 валидных train rows проходит feature construction и пишется на
+  диск; BBO/liquidation context остаётся полным.
 - Горизонты обрабатываются последовательно.
 
 ### CatBoost
 
-- Не больше трёх threads; CLI запрещает значение выше 3.
-- Глубина 6 и 800 trees.
+- Один thread, depth 3 и 64 trees.
+- Три CBM вместе занимают меньше 60 KiB.
 - Disk pool квантуется и переиспользуется.
 
 ### Validation
 
 - В каждый момент обрабатывается один `instrument × horizon`.
-- В памяти сохраняются три float32-вектора: score, PnL и weight.
+- До feature construction выбирается каждая 128-я trade row.
+- В памяти сохраняются три sampled float32-вектора: score, PnL и weight.
+- Weight умножается на 128 для inverse-probability turnover scaling.
 - `ranked_fraction_sums` создаёт одну sort index и обрабатывает только
   необходимые prefix segments.
-- Полные float64 cumulative arrays на сотни миллионов строк не создаются.
+- Полные массивы на сотни миллионов строк не создаются.
 - После каждого инструмента массивы удаляются и вызывается GC.
 
 ### Inference
@@ -371,9 +387,10 @@ liq_binance / liq_bybit:
   использует batch percentile.
 - Модели кешируются на уровне процесса.
 
-Фактический peak RSS не логировался, поэтому здесь не приводится придуманное
-число. Конфигурация прошла все три pool, train и полный validation на целевой
-машине без OOM/зависания.
+Измеренный train всех трёх моделей: 27.05s wall, 637 MiB peak RSS, swap 0.
+Месячные validation проходы: 5m59s–6m18s на горизонт, peak RSS
+7.13–7.18 GiB, swap 0. Пик задавался часовым source chunk и не рос по мере
+прохождения месяца.
 
 ## 10. Логи и диагностика
 

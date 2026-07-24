@@ -1,134 +1,134 @@
 {
-  "created_at_utc": "2026-07-24T19:05:21.081418+00:00",
+  "created_at_utc": "2026-07-24T22:07:27.923410+00:00",
   "data_contract": {
     "bybit_liquidation_delay_us": 200000,
     "maker_rebate_bps": 0.5,
     "notional_weight_cap_usd": 100000.0,
     "timestamp_unit": "microseconds since Unix epoch UTC"
   },
-  "experiment": "final_v1",
+  "experiment": "final_lite_v2",
   "format_version": 2,
   "horizons": {
     "120": {
       "instruments": {
         "btcusdt": {
-          "filter_fraction": 0.96,
-          "keep_fraction": 0.04,
+          "filter_fraction": 0.94,
+          "keep_fraction": 0.06,
           "ranker_horizon_sec": 120,
           "validation": {
-            "filtered_turnover_per_day": 13791412027.976828,
-            "kept_turnover_per_day": 862450696.1568233,
-            "pnl_all_bps": -0.17425361134528672,
-            "pnl_filtered_bps": -0.32719205055631506,
-            "pnl_kept_bps": 2.2713783992426526,
-            "score_bps": 2.445632010587939,
+            "filtered_turnover_per_day": 13257959591.510305,
+            "kept_turnover_per_day": 1433403944.4071743,
+            "pnl_all_bps": -0.10799527378145733,
+            "pnl_filtered_bps": -0.37641708952151626,
+            "pnl_kept_bps": 2.374714223737988,
+            "score_bps": 2.4827094975194455,
             "turnover_constraint_met": true
           }
         },
         "ethusdt": {
-          "filter_fraction": 0.75,
-          "keep_fraction": 0.25,
+          "filter_fraction": 0.86,
+          "keep_fraction": 0.14,
           "ranker_horizon_sec": 120,
           "validation": {
-            "filtered_turnover_per_day": 8552826573.971095,
-            "kept_turnover_per_day": 3961796184.167694,
-            "pnl_all_bps": 0.13334582102583487,
-            "pnl_filtered_bps": -1.0020068006214893,
-            "pnl_kept_bps": 2.58437399659388,
-            "score_bps": 2.4510281755680454,
+            "filtered_turnover_per_day": 9846347607.193148,
+            "kept_turnover_per_day": 2632276492.267635,
+            "pnl_all_bps": 0.1347823441699691,
+            "pnl_filtered_bps": -0.5388683655986902,
+            "pnl_kept_bps": 2.654654049782648,
+            "score_bps": 2.519871705612679,
             "turnover_constraint_met": true
           }
         }
       },
       "validation_combined": {
-        "filtered_turnover_per_day": 22344238601.94792,
-        "kept_turnover_per_day": 4824246880.324517,
-        "pnl_all_bps": -0.032564047558081066,
-        "pnl_filtered_bps": -0.5854945879433769,
-        "pnl_kept_bps": 2.5284184707830972,
-        "score_bps": 2.560982518341178,
+        "filtered_turnover_per_day": 23104307198.703453,
+        "kept_turnover_per_day": 4065680436.6748095,
+        "pnl_all_bps": 0.0035075607002770653,
+        "pnl_filtered_bps": -0.44564884443766095,
+        "pnl_kept_bps": 2.555957938000371,
+        "score_bps": 2.5524503773000937,
         "turnover_constraint_met": true
       }
     },
     "30": {
       "instruments": {
         "btcusdt": {
-          "filter_fraction": 0.975,
-          "keep_fraction": 0.025,
+          "filter_fraction": 0.97,
+          "keep_fraction": 0.03,
           "ranker_horizon_sec": 30,
           "validation": {
-            "filtered_turnover_per_day": 14038824712.818422,
-            "kept_turnover_per_day": 615159600.8042406,
-            "pnl_all_bps": -0.18770617662205133,
-            "pnl_filtered_bps": -0.2985230629172379,
-            "pnl_kept_bps": 2.341294167166015,
-            "score_bps": 2.529000343788066,
+            "filtered_turnover_per_day": 13896376453.738176,
+            "kept_turnover_per_day": 795162507.5140555,
+            "pnl_all_bps": -0.15218955317875366,
+            "pnl_filtered_bps": -0.2974149907863245,
+            "pnl_kept_bps": 2.3857914665287145,
+            "score_bps": 2.5379810197074684,
             "turnover_constraint_met": true
           }
         },
         "ethusdt": {
-          "filter_fraction": 0.935,
-          "keep_fraction": 0.065,
+          "filter_fraction": 0.895,
+          "keep_fraction": 0.105,
           "ranker_horizon_sec": 30,
           "validation": {
-            "filtered_turnover_per_day": 11199215491.532253,
-            "kept_turnover_per_day": 1315631786.410093,
-            "pnl_all_bps": 0.11903888917098081,
-            "pnl_filtered_bps": -0.17762139744400088,
-            "pnl_kept_bps": 2.64433700973896,
-            "score_bps": 2.5252981205679794,
+            "filtered_turnover_per_day": 10439422337.472507,
+            "kept_turnover_per_day": 2039476491.6281216,
+            "pnl_all_bps": 0.07771575304815055,
+            "pnl_filtered_bps": -0.40396683939193223,
+            "pnl_kept_bps": 2.5432935793835774,
+            "score_bps": 2.465577826335427,
             "turnover_constraint_met": true
           }
         }
       },
       "validation_combined": {
-        "filtered_turnover_per_day": 25238040204.350677,
-        "kept_turnover_per_day": 1930791387.2143335,
-        "pnl_all_bps": -0.04640942491138847,
-        "pnl_filtered_bps": -0.24487373856571729,
-        "pnl_kept_bps": 2.5477860745637653,
-        "score_bps": 2.5941954994751537,
+        "filtered_turnover_per_day": 24335798791.210686,
+        "kept_turnover_per_day": 2834638999.142177,
+        "pnl_all_bps": -0.04659813507883657,
+        "pnl_filtered_bps": -0.34312295204848414,
+        "pnl_kept_bps": 2.499111665907352,
+        "score_bps": 2.5457098009861885,
         "turnover_constraint_met": true
       }
     },
     "300": {
       "instruments": {
         "btcusdt": {
-          "filter_fraction": 0.94,
-          "keep_fraction": 0.06,
-          "ranker_horizon_sec": 30,
+          "filter_fraction": 0.92,
+          "keep_fraction": 0.08,
+          "ranker_horizon_sec": 300,
           "validation": {
-            "filtered_turnover_per_day": 13258210285.059626,
-            "kept_turnover_per_day": 1395261124.8509305,
-            "pnl_all_bps": -0.15556262290731976,
-            "pnl_filtered_bps": -0.41639946347283385,
-            "pnl_kept_bps": 2.3229911192659483,
-            "score_bps": 2.478553742173268,
+            "filtered_turnover_per_day": 13062246935.753489,
+            "kept_turnover_per_day": 1628425204.6092355,
+            "pnl_all_bps": -0.1599475842670023,
+            "pnl_filtered_bps": -0.4732749962456818,
+            "pnl_kept_bps": 2.353376340848855,
+            "score_bps": 2.513323925115857,
             "turnover_constraint_met": true
           }
         },
         "ethusdt": {
-          "filter_fraction": 0.885,
-          "keep_fraction": 0.115,
+          "filter_fraction": 0.715,
+          "keep_fraction": 0.285,
           "ranker_horizon_sec": 300,
           "validation": {
-            "filtered_turnover_per_day": 10734136458.198145,
-            "kept_turnover_per_day": 1780149168.8058581,
-            "pnl_all_bps": 0.23558637615158665,
-            "pnl_filtered_bps": -0.17237844636755725,
-            "pnl_kept_bps": 2.695576893689314,
-            "score_bps": 2.4599905175377272,
+            "filtered_turnover_per_day": 8155182773.873826,
+            "kept_turnover_per_day": 4323323853.345153,
+            "pnl_all_bps": 0.2810040669314345,
+            "pnl_filtered_bps": -1.0312187104466157,
+            "pnl_kept_bps": 2.7562793302634123,
+            "score_bps": 2.475275263331978,
             "turnover_constraint_met": true
           }
         }
       },
       "validation_combined": {
-        "filtered_turnover_per_day": 23992346743.25777,
-        "kept_turnover_per_day": 3175410293.656789,
-        "pnl_all_bps": 0.024612365049499572,
-        "pnl_filtered_bps": -0.30722486190900716,
-        "pnl_kept_bps": 2.531864365653531,
-        "score_bps": 2.5072520006040317,
+        "filtered_turnover_per_day": 21217429709.627316,
+        "kept_turnover_per_day": 5951749057.954389,
+        "pnl_all_bps": 0.04257668593023813,
+        "pnl_filtered_bps": -0.6877275962596238,
+        "pnl_kept_bps": 2.6460432674545795,
+        "score_bps": 2.603466581524341,
         "turnover_constraint_met": true
       }
     }
@@ -155,7 +155,7 @@
       ],
       "feature_schema_sha256": "c156446fa90000c2c6c0a84dcb3c20c7700c5ee4b9273cd934b4c01be5bcb1d2",
       "model_file": "ranker_120s.cbm",
-      "model_sha256": "dd01f63cb9952daad07505dc816ceac6de10d8c2a9cd30bc88de256335400a65",
+      "model_sha256": "d6dae34c93e17dec914c8420fdc290c811e65b170862ddc048f66e356afef293",
       "ranker_horizon_sec": 120
     },
     "30": {
@@ -179,7 +179,7 @@
       ],
       "feature_schema_sha256": "f0e6892e49febb9ef67c0bf7d80b409b6fa76006346b15ab34add7bd6beb74f0",
       "model_file": "ranker_30s.cbm",
-      "model_sha256": "849d946bb1ce2233c9997c9761b7d6975e6b0ff222deb5c661997d1023355f3a",
+      "model_sha256": "e143c6b60da0fef5597a648498e3f9bdd2d31f10db5de4262007381d448417e1",
       "ranker_horizon_sec": 30
     },
     "300": {
@@ -203,7 +203,7 @@
       ],
       "feature_schema_sha256": "f314e9bbbcbc1afd5ea4a2a468b1df296dc883eaa9d7f1089204d67aa6ce1150",
       "model_file": "ranker_300s.cbm",
-      "model_sha256": "29ad9a58b8a035d29f12093c34788dd34d781e61c5eb515b9b9e8b05fd36ccbc",
+      "model_sha256": "00f234513b45ad726c6f207ee3e09e2b830946ade52335b0b65330d6c7c2ffdd",
       "ranker_horizon_sec": 300
     }
   },
@@ -212,44 +212,44 @@
     "objective": "stable 2--3 bps on every public BTC/ETH segment, not the maximum aggregate validation tail",
     "turnover_floor_usd_per_day": 500000.0
   },
-  "source_run_dir": "artifacts/regression/final_v1_2026-07-24",
+  "source_run_dir": "artifacts/regression/final_lite_v2_2026-07-25",
   "training": {
     "model_params": {
       "allow_writing_files": false,
       "bootstrap_type": "Bernoulli",
-      "border_count": 64,
-      "depth": 6,
-      "iterations": 800,
-      "l2_leaf_reg": 10.0,
-      "learning_rate": 0.035,
+      "border_count": 32,
+      "depth": 3,
+      "iterations": 64,
+      "l2_leaf_reg": 20.0,
+      "learning_rate": 0.08,
       "loss_function": "RMSE",
       "random_seed": 42,
       "random_strength": 1.0,
       "subsample": 0.8,
-      "thread_count": 3,
-      "verbose": 100
+      "thread_count": 1,
+      "verbose": 16
     },
     "pools": {
       "120": {
         "feature_schema_sha256": "c156446fa90000c2c6c0a84dcb3c20c7700c5ee4b9273cd934b4c01be5bcb1d2",
         "metadata_file": "pool_metadata_120s.json",
-        "sampled_rows": 4690201,
+        "sampled_rows": 586276,
         "valid_rows_before_sampling": 600345653
       },
       "30": {
         "feature_schema_sha256": "f0e6892e49febb9ef67c0bf7d80b409b6fa76006346b15ab34add7bd6beb74f0",
         "metadata_file": "pool_metadata_30s.json",
-        "sampled_rows": 4690323,
+        "sampled_rows": 586291,
         "valid_rows_before_sampling": 600361136
       },
       "300": {
         "feature_schema_sha256": "f314e9bbbcbc1afd5ea4a2a468b1df296dc883eaa9d7f1089204d67aa6ce1150",
         "metadata_file": "pool_metadata_300s.json",
-        "sampled_rows": 4689866,
+        "sampled_rows": 586234,
         "valid_rows_before_sampling": 600302741
       }
     },
-    "sample_every": 128,
+    "sample_every": 1024,
     "window": {
       "end": "2026-02-01 00:00:00 UTC",
       "start": "2025-12-01 00:00:00 UTC"
@@ -257,7 +257,9 @@
   },
   "validation": {
     "combined_metrics_file": "selected_policy_validation.csv",
+    "sample_every": 128,
     "segment_metrics_file": "selected_policy_validation_by_instrument.csv",
+    "turnover_scaling": "inverse inclusion probability",
     "window": {
       "end": "2026-03-01 00:00:00 UTC",
       "start": "2026-02-01 00:00:00 UTC"

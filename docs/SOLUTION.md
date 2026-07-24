@@ -11,8 +11,9 @@
 
 1. `compute_features.py` читает train-данные часовыми чанками, считает общий
    каузальный feature path и пишет компактный weighted CatBoost pool.
-2. `train_from_disk.py` обучает три ranker, валидирует их на полном феврале,
-   выбирает инструментальные пороги и публикует submission bundle.
+2. `train_from_disk.py` обучает три tiny-ranker, валидирует их на
+   детерминированной выборке полного февральского интервала, выбирает
+   инструментальные пороги и публикует submission bundle.
 3. `inference.py` загружает bundle, повторяет тот же feature path и возвращает
    `{30, 120, 300: int8 mask}` в исходном порядке сделок.
 
@@ -25,11 +26,11 @@ raw parquet
     │       │
     │       ├── build_feature_specs(horizon) ─────────────┐
     │       ├── exact markout/weights                     │
-    │       └── deterministic 1/128 sampling              │
+    │       └── deterministic 1/1024 sampling             │
     │                                                     │
     └── compute_features.py → disk pool → CatBoost model  │
                                                           │ same specs,
-validation parquet → full prediction/rank curves          │ same validator
+validation parquet → 1/128 prediction/rank curves         │ same validator
                          │                                │
                          └── selected policy → manifest ──┤
                                                           │
@@ -90,7 +91,9 @@ train/inference. Найденные проблемы и исправления:
 | Старый OFI не имел стабильного масштаба | Сильный scale drift между BTC/ETH и режимами | Cont-style OFI нормализован текущей top depth и ограничен `[-50, 50]` |
 | Validation ограничивала filter fraction значением 50% | Скрывала основной хвост adverse selection | Кривая расширена до 99% с шагом 0.5%; единственный жёсткий лимит — turnover |
 | 120/300 модели могли читаться с несовместимой feature schema | Тихо неверный inference | Manifest хранит имена фичей, schema SHA-256 и model SHA-256; несовпадение завершает вызов ошибкой |
-| Полные train pools содержали порядка 600 млн валидных строк на горизонт | OOM/зависание | Фичи считаются часовыми чанками, но на диск детерминированно пишется 1/128 строк |
+| Полные train pools содержали порядка 600 млн валидных строк на горизонт | OOM/зависание | До построения фичей выбирается 1/1024 валидных trade rows; source context остаётся полным |
+| Validation накапливала и сортировала до 317 млн строк одного инструмента | Многогигабайтные массивы, зависание рабочего стола и падение процесса | Каждая 128-я trade row выбирается до feature construction/inference; веса умножаются на 128 для unbiased turnover |
+| CatBoost по умолчанию имел 800 деревьев depth 6 и три потока | Избыточная модель для 16 сильных табличных признаков | 64 дерева depth 3, один поток, 32 borders и L2=20 |
 | Старые альтернативные модели, analyzers, prune и entrypoint оставались доступными | Неясно, какой путь является правильным | Удалены `train.py`, `main.py`, `prune_pool_features.py`, analyzers, старые feature modules и compatibility branches |
 
 ## 4. Временная причинность
@@ -326,14 +329,12 @@ time-of-day, spread/depth transforms и liquidation-to-trade-flow ratios.
 2. понятная экономическая роль без прямого дублирования;
 3. ненулевая CatBoost importance на всех или целевых горизонтах.
 
-Полный leave-one-feature-out на 507 млн validation rows для каждой из 16 колонок
-не запускался: он потребовал бы повторной материализации schema и десятков
-полных проходов, что противоречит memory/time ограничениям задачи. Вместо этого
-выполнена структурная абляция старых семейств и проверена importance финального
-набора. Самый слабый признак — queue imbalance (0.41–1.14%); он оставлен, потому
-что не требует дополнительного source/join, вычисляется из уже используемого
-BBO snapshot и остаётся ненулевым на всех трёх моделях. Этот выбор и его
-ограничение явно зафиксированы, а не скрыты.
+Полный leave-one-feature-out на сотнях миллионов validation rows для каждой из
+16 колонок не запускался: он потребовал бы повторной материализации schema и
+десятков проходов, что противоречит memory/time ограничениям задачи. Вместо
+этого выполнена структурная абляция старых семейств и проверена importance
+tiny-моделей. Набор не расширялся: все признаки используют уже необходимые
+trades/BBO/liquidation sources.
 
 ## 7. Pool и модель
 
@@ -343,10 +344,11 @@ BBO snapshot и остаётся ненулевым на всех трёх мо�
 
 1. loader добавляет 301s lookback для BBO и liquidations;
 2. BBO дополнительно получает 300s lookahead только для markout target;
-3. `RegressionPipeline` строит 16 колонок и валидирует причинность;
-4. target и clipped weight строятся тем же batch;
-5. невалидные terminal markouts удаляются;
-6. отдельно внутри каждого инструмента выбирается каждая 128-я валидная строка;
+3. exact target и clipped weight строятся на trade rows чанка;
+4. невалидные terminal markouts удаляются;
+5. отдельно внутри каждого инструмента выбирается каждая 1024-я валидная строка;
+6. только для выбранных trade rows `RegressionPipeline` строит 16 колонок и
+   валидирует причинность, используя полный BBO/liquidation context;
 7. строки дописываются в `train.csv.partial`.
 
 Только clean close атомарно переименовывает partial file в `train.csv`.
@@ -359,20 +361,38 @@ BTC и ETH:
 
 ```text
 loss_function = RMSE
-iterations    = 800
-depth         = 6
-learning_rate = 0.035
-l2_leaf_reg   = 10
+iterations    = 64
+depth         = 3
+learning_rate = 0.08
+l2_leaf_reg   = 20
 bootstrap     = Bernoulli
 subsample     = 0.8
 random_seed   = 42
-border_count  = 64
-thread_count  = 3
+border_count  = 32
+thread_count  = 1
 ```
 
 CatBoost pool квантуется один раз. Если `train.quantized` существует, повторный
 запуск читает `quantized://...`. Модель checkpointed до validation, поэтому
 сбой длинного evaluation не уничтожает обучение.
+
+### 7.3. Ограниченная по памяти validation
+
+Для каждого инструмента ведётся глобальный индекс trade rows. При дефолтном
+`validation_sample_every=128` в каждом часовом чанке сначала выбираются строки
+`row_index % 128 == 0`, и только затем для них считаются фичи, prediction и
+markout. BBO и liquidation frames не прореживаются, поэтому causal context
+выбранных сделок полностью совпадает с обычным inference.
+
+Sample weights умножаются на 128. Это Horvitz–Thompson scaling с вероятностью
+включения `1/128`: weighted PnL ratios не меняются, а turnover оценивается в
+масштабе полного потока. Для аудита или более дорогой точной проверки CLI
+поддерживает `--validation-sample-every 1`.
+
+В измеренном прогоне один месячный `instrument × horizon` давал максимум около
+2.48 млн sampled rows вместо 316.9 млн. Массивы score/PnL/weight и sort index
+поэтому ограничены сотнями мегабайт; оставшийся пик RSS задаётся часовым
+parquet/BBO-чанком и не растёт с числом обработанных дней.
 
 ## 8. Постпроцессинг и финальная политика
 
@@ -393,17 +413,15 @@ PnL. Для каждого инструмента отдельно:
 
 | Target | Instrument | Используемый ranker | Filter | Keep |
 |---:|---|---:|---:|---:|
-| 30s | BTC | 30s | 97.5% | 2.5% |
-| 30s | ETH | 30s | 93.5% | 6.5% |
-| 120s | BTC | 120s | 96.0% | 4.0% |
-| 120s | ETH | 120s | 75.0% | 25.0% |
-| 300s | BTC | 30s | 94.0% | 6.0% |
-| 300s | ETH | 300s | 88.5% | 11.5% |
+| 30s | BTC | 30s | 97.0% | 3.0% |
+| 30s | ETH | 30s | 89.5% | 10.5% |
+| 120s | BTC | 120s | 94.0% | 6.0% |
+| 120s | ETH | 120s | 86.0% | 14.0% |
+| 300s | BTC | 300s | 92.0% | 8.0% |
+| 300s | ETH | 300s | 71.5% | 28.5% |
 
-Отдельная 300s-модель хорошо ранжировала ETH, но почти не улучшала BTC.
-Каузальная 30s-модель на том же BTC/300s markout дала 2.48 bps при 94%
-фильтрации. Это не новая модель, обученная на validation: ranker был заморожен,
-а февраль использован только для выбора уже разрешённого postprocessing route.
+Каждый target теперь использует собственный tiny-ranker. Это удаляет прежнюю
+cross-horizon зависимость BTC/300s и исключает дополнительный validation pass.
 
 ## 9. Inference contract
 
@@ -428,8 +446,11 @@ Bundle загружается через LRU cache, поэтому модели 
   streaming fixed-threshold policy.
 - Для интервалов короче суток turnover guard консервативно считает минимум
   одни сутки. Это может оставить больше сделок, но не нарушить constraint.
+- Validation использует systematic sample 1/128, а не все строки месяца.
+  Inverse-probability scaling делает turnover несмещённым в ожидании, но
+  метрики остаются оценкой с sampling error.
 - Политика выбрана на одном публичном месяце. Инструментальная настройка и
-  выбор средней зоны 2–3 bps вместо максимума 5–19 bps уменьшают, но не
+  выбор средней зоны 2–3 bps вместо максимума 6–18 bps уменьшают, но не
   устраняют regime-shift risk скрытого периода.
 - Поддерживается только заданный universe. Неизвестный ticker вызывает явную
   ошибку вместо невалидной экстраполяции.

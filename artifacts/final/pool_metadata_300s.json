@@ -1,8 +1,10 @@
 {
   "bybit_latency_ms": 200,
   "chunk_sec": 3600,
-  "created_at_utc": "2026-07-24T17:45:33.143939+00:00",
-  "experiment": "final_v1",
+  "created_at_utc": "2026-07-24T21:37:32.812059+00:00",
+  "derived_from_pool": "artifacts/pools/final_v1_300s",
+  "deterministic_thinning_factor": 8,
+  "experiment": "final_lite_v2",
   "feature_names": [
     "instrument_id",
     "trade_side",
@@ -27,21 +29,21 @@
   "instruments": {
     "btcusdt": {
       "raw_rows": 211389463,
-      "sampled_rows": 1651263,
+      "sampled_rows": 206408,
       "valid_rows": 211361585
     },
     "ethusdt": {
       "raw_rows": 388981166,
-      "sampled_rows": 3038603,
+      "sampled_rows": 379826,
       "valid_rows": 388941156
     }
   },
   "n_features": 16,
-  "pool_dir": "artifacts/pools/final_v1_300s",
-  "sample_every": 128,
-  "sampled_rows": 4689866,
-  "train_cd": "artifacts/pools/final_v1_300s/train.cd",
-  "train_csv": "artifacts/pools/final_v1_300s/train.csv",
+  "pool_dir": "artifacts/pools/final_lite_v2_300s",
+  "sample_every": 1024,
+  "sampled_rows": 586234,
+  "train_cd": "artifacts/pools/final_lite_v2_300s/train.cd",
+  "train_csv": "artifacts/pools/final_lite_v2_300s/train.csv",
   "train_window": {
     "end": "2026-02-01 00:00:00 UTC",
     "start": "2025-12-01 00:00:00 UTC"

@@ -18,19 +18,48 @@ def collect_eligible_predictions(
     trades_key: str,
     bbo_key: str,
     horizon_sec: int,
+    sample_every: int = 1,
     on_chunk: Callable[[int], None] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Collect only scored rows with an available horizon markout."""
+    """
+    Collect scored rows with an available horizon markout.
+
+    When ``sample_every`` is greater than one, trade rows are sampled before
+    feature construction and inference.  Source BBO/liquidation context stays
+    intact, and sampled weights are expanded by the inverse inclusion
+    probability for unbiased turnover estimates.
+    """
+    if sample_every <= 0:
+        raise ValueError("sample_every must be positive")
     score_parts: list[np.ndarray] = []
     pnl_parts: list[np.ndarray] = []
     weight_parts: list[np.ndarray] = []
+    raw_offset = 0
     loader.reset()
     try:
         for chunk_idx, chunk in enumerate(loader, start=1):
-            scores = pipeline.predict_chunk(chunk)
+            trades = chunk[trades_key]
+            if sample_every > 1:
+                sample_start = (-raw_offset) % sample_every
+                selected_positions = np.arange(
+                    sample_start,
+                    trades.height,
+                    sample_every,
+                    dtype=np.int64,
+                )
+                raw_offset += trades.height
+                if not selected_positions.size:
+                    if on_chunk is not None:
+                        on_chunk(chunk_idx)
+                    continue
+                sampled_chunk = dict(chunk)
+                sampled_chunk[trades_key] = trades[selected_positions]
+            else:
+                sampled_chunk = chunk
+            scores = pipeline.predict_chunk(sampled_chunk)
             stats = calculate_model_pnl(
-                chunk[trades_key],
-                chunk[bbo_key],
+                sampled_chunk[trades_key],
+                sampled_chunk[bbo_key],
                 horizons_sec=(horizon_sec,),
             )
             valid = np.asarray(stats["valid_mask"][:, 0], dtype=bool)
@@ -38,8 +67,16 @@ def collect_eligible_predictions(
             pnl_parts.append(
                 np.asarray(stats["trade_pnl"][:, 0], dtype=np.float32)[valid]
             )
-            weights = build_sample_weights(chunk, trades_key=trades_key)
-            weight_parts.append(weights[valid].astype(np.float32, copy=False))
+            weights = build_sample_weights(
+                sampled_chunk,
+                trades_key=trades_key,
+            )
+            weight_parts.append(
+                (
+                    weights[valid].astype(np.float32, copy=False)
+                    * float(sample_every)
+                )
+            )
             if on_chunk is not None:
                 on_chunk(chunk_idx)
     finally:

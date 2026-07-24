@@ -1,8 +1,8 @@
 {
   "bybit_latency_ms": 200,
   "chunk_sec": 3600,
-  "created_at_utc": "2026-07-24T17:16:38.612373+00:00",
-  "experiment": "final_v1",
+  "created_at_utc": "2026-07-24T21:36:49.623623+00:00",
+  "experiment": "final_lite_v2",
   "feature_names": [
     "instrument_id",
     "trade_side",
@@ -27,21 +27,21 @@
   "instruments": {
     "btcusdt": {
       "raw_rows": 211389463,
-      "sampled_rows": 1651459,
+      "sampled_rows": 206433,
       "valid_rows": 211386657
     },
     "ethusdt": {
       "raw_rows": 388981166,
-      "sampled_rows": 3038864,
+      "sampled_rows": 379858,
       "valid_rows": 388974479
     }
   },
   "n_features": 16,
-  "pool_dir": "artifacts/pools/final_v1_30s",
-  "sample_every": 128,
-  "sampled_rows": 4690323,
-  "train_cd": "artifacts/pools/final_v1_30s/train.cd",
-  "train_csv": "artifacts/pools/final_v1_30s/train.csv",
+  "pool_dir": "artifacts/pools/final_lite_v2_30s",
+  "sample_every": 1024,
+  "sampled_rows": 586291,
+  "train_cd": "artifacts/pools/final_lite_v2_30s/train.cd",
+  "train_csv": "artifacts/pools/final_lite_v2_30s/train.csv",
   "train_window": {
     "end": "2026-02-01 00:00:00 UTC",
     "start": "2025-12-01 00:00:00 UTC"
